@@ -2223,8 +2223,12 @@ Java_com_soreverse_mcp_nativecore_NativeProbe_nativeReadEnvelope(
                 uint64_t data_off = static_cast<uint64_t>(local_offset) +
                                     sizeof(ZipLocalFileHeader) +
                                     local.filename_length + local.extra_length;
+                // 校验必须覆盖**实际要拷贝的长度**：下面 stored 分支按
+                // uncompressed_size 拷贝，原来却只按 compressed_size 校验。
+                // 畸形 APK 里两者可以不等，那样会读到映射区之外。
                 if (data_off > apk_size ||
-                    data_off + entry.compressed_size > apk_size) {
+                    data_off + entry.compressed_size > apk_size ||
+                    data_off + entry.uncompressed_size > apk_size) {
                     LOGE("File data out of bounds for %s", filename.c_str());
                     continue;
                 }

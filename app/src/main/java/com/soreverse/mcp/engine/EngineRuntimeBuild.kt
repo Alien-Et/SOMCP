@@ -29,7 +29,17 @@ internal fun EngineRuntime.build(
         }
     }
     val out = resolveOutputFile(outputName.ifBlank { "patched.so" }, strategy)
-    out.writeBytes(bytes)
+    // 原子落盘。原来直接 out.writeBytes(bytes)：进程被 OOM killer 收走、或 build
+    // 过程中被取消，会留下一个长度不对的 .so，而且原来的产物已经被覆盖掉了。
+    // 同目录 .tmp + rename 是原子的，中断最多留下一个临时文件。
+    val staging = File(out.absoluteFile.parentFile, "${out.name}.tmp")
+    staging.writeBytes(bytes)
+    java.nio.file.Files.move(
+        staging.toPath(),
+        out.toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE
+    )
     val session = touchWorkspace(workspaceId)?.edits?.get(editSessionId)
     val report = if (session != null &&
         (writeReport ?: settings.writePatchReport)

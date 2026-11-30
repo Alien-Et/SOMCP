@@ -54,7 +54,6 @@ import io.ktor.server.routing.routing
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -67,7 +66,34 @@ class McpHttpServer(private val context: Context, private val port: Int, private
     private var engine: EmbeddedServer<*, *>? = null
 
     @Volatile private var heavyPermits = 1
-    private var heavyGate: Semaphore = Semaphore(1)
+
+    /**
+     * Heavy-tool concurrency gate.
+     *
+     * Deliberately NOT a Semaphore. `reconfigureHeavyPermits` used to swap in a
+     * fresh `Semaphore(p)` while older permits were still held: the new instance
+     * started full while the in-flight calls would only ever release into the
+     * discarded one, so a settings change could momentarily double the real
+     * concurrency (two 60 MB Rizin analyses at once ⇒ OOM on a phone), and the
+     * field was not volatile either. A counter under one lock has no such edge:
+     * changing the quota is just a volatile write and takes effect immediately,
+     * shrinking included.
+     */
+    private val heavyLock = Any()
+    private var heavyActive = 0
+
+    private fun acquireHeavy(): Boolean = synchronized(heavyLock) {
+        if (heavyActive >= heavyPermits) {
+            false
+        } else {
+            heavyActive++
+            true
+        }
+    }
+
+    private fun releaseHeavy() = synchronized(heavyLock) {
+        if (heavyActive > 0) heavyActive--
+    }
 
     /**
      * Per-tool sliding-window rate limiter. A 60s deque of call timestamps
@@ -213,7 +239,6 @@ class McpHttpServer(private val context: Context, private val port: Int, private
         val p = permits.coerceIn(1, 16)
         if (p == heavyPermits) return
         heavyPermits = p
-        heavyGate = Semaphore(p)
         AppLog.i("heavy tool gate permits=$p")
     }
 
@@ -570,6 +595,9 @@ class McpHttpServer(private val context: Context, private val port: Int, private
          * timeout (default 45s) so a stream is never reaped between ticks.
          */
         const val SSE_KEEPALIVE_MS = 10_000L
+
+        /** Max nesting of meta_info(action=batch) inside meta_info(action=batch). */
+        const val MAX_BATCH_DEPTH = 3
     }
 
     private fun toolUsageGuide(): JSONObject = JSONObject()
@@ -609,8 +637,7 @@ class McpHttpServer(private val context: Context, private val port: Int, private
             )
         }
         val heavy = name in ToolCatalog.heavyNames && !isHeavyGateExempt(name, args)
-        val acquiredGate = heavyGate
-        if (heavy && !acquiredGate.tryAcquire()) {
+        if (heavy && !acquireHeavy()) {
             val busy =
                 err("SERVER_BUSY", "Another analysis task is running. Retry the same call shortly.")
             busy.getJSONObject("error").put("retrySameArguments", true).put("retryAfterMillis", 750)
@@ -623,7 +650,7 @@ class McpHttpServer(private val context: Context, private val port: Int, private
         return try {
             callToolPayload(name, args)
         } finally {
-            if (heavy) acquiredGate.release()
+            if (heavy) releaseHeavy()
         }
     }
 
@@ -707,12 +734,36 @@ class McpHttpServer(private val context: Context, private val port: Int, private
         return count
     }
 
-    private fun batchTool(args: JSONObject): JSONObject = BatchExecutor(
-        executeTool = ::callToolWithPolicy,
-        ensureSnapshot = ::ensureBatchSnapshot,
-        rollbackSnapshots = ::rollbackBatchSnapshots,
-        releaseSnapshots = ::releaseBatchSnapshots
-    ).execute(args)
+    /**
+     * Nested-batch depth guard.
+     *
+     * A batch step may name `meta_info` with `action=batch` again, and
+     * `BatchExecutor` had no depth parameter, so one POST could expand into
+     * 50ⁿ tool invocations (each step's own `maxSteps` caps a level, not the
+     * nesting). Three levels is already far past any legitimate pipeline.
+     */
+    private val batchDepth = AtomicInteger(0)
+
+    private fun batchTool(args: JSONObject): JSONObject {
+        val depth = batchDepth.incrementAndGet()
+        try {
+            if (depth > MAX_BATCH_DEPTH) {
+                return err(
+                    "BAD_REQUEST",
+                    "Nested batch depth limit ($MAX_BATCH_DEPTH) exceeded: a batch step cannot " +
+                        "invoke meta_info action=batch again. Inline the steps instead."
+                )
+            }
+            return BatchExecutor(
+                executeTool = ::callToolWithPolicy,
+                ensureSnapshot = ::ensureBatchSnapshot,
+                rollbackSnapshots = ::rollbackBatchSnapshots,
+                releaseSnapshots = ::releaseBatchSnapshots
+            ).execute(args)
+        } finally {
+            batchDepth.decrementAndGet()
+        }
+    }
 
     private fun ensureBatchSnapshot(args: JSONObject, snapshots: MutableMap<String, String>): JSONObject? {
         val workspaceId = args.optString("workspaceId")

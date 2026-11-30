@@ -10,7 +10,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object BatchTemplateResolver {
-    private val keyPattern = Pattern.compile("\\$\\{([a-zA-Z0-9_]+)((?:\\.[^\\s\"\\}]+)*?)\\}")
+    // 只按 `${...}` 取整段表达式，再由 resolvePath 自己拆分：旧正则要求每一段都以
+    // `.` 开头，所以 `${a.b[0]}` 能替换而根级数组下标 `${a[0]}` 匹配不上，会被原样
+    // 当字面量传给工具，静默失效。
+    private val keyPattern = Pattern.compile("\\$\\{([^}]+)\\}")
 
     fun substitute(node: JSONObject, keyed: Map<String, JSONObject>): JSONObject {
         val out = JSONObject()
@@ -70,8 +73,11 @@ internal object BatchTemplateResolver {
         val output = StringBuffer(value.length + 16)
         val matcher = keyPattern.matcher(value)
         while (matcher.find()) {
-            val key = matcher.group(1).orEmpty()
-            val path = matcher.group(2).orEmpty()
+            val expression = matcher.group(1).orEmpty()
+            // 首段是 resultKey，其余（以 `.` 或 `[` 开头）交给 resolvePath 逐段解析。
+            val cut = expression.indexOfFirst { it == '.' || it == '[' }
+            val key = if (cut < 0) expression else expression.substring(0, cut)
+            val path = if (cut < 0) "" else expression.substring(cut)
             val resolved = keyed[key]?.let { resolvePath(it, path) }
             if (resolved == null) {
                 matcher.appendReplacement(output, Matcher.quoteReplacement(matcher.group()))

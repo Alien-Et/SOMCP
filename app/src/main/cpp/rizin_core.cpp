@@ -244,8 +244,10 @@ namespace {
         if (fd < 0) return {};
         FILE* f = fdopen(fd, "wb");
         if (!f) { close(fd); unlink(tmpl); return {}; }
-        fwrite(data, 1, len, f);
-        fclose(f);
+        size_t written = fwrite(data, 1, len, f);
+        // 写入必须完整：磁盘满时 fwrite 会短写，未检查就把截断的 .so 交给 Rizin，
+        // 解析结果会是假的而不是"失败"。
+        if (fclose(f) != 0 || written != len) { unlink(tmpl); return {}; }
         return tmpl;
     }
 

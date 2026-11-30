@@ -32,7 +32,7 @@ class ElfParser(private val data: ByteArray) {
 
         val programHeaders = (0 until phnum).mapNotNull { idx ->
             val off = (phoff + idx.toLong() * phentsize).toInt()
-            if (off < 0 || off + phentsize > data.size) return@mapNotNull null
+            if (off < 0 || off.toLong() + phentsize > data.size) return@mapNotNull null
             ProgramHeaderInfo(
                 type = r.u32(off),
                 flags = if (bits == 64) r.u32(off + 4) else r.u32(off + 24),
@@ -47,6 +47,12 @@ class ElfParser(private val data: ByteArray) {
 
         val rawSections = (0 until shnum).map { idx ->
             val off = (shoff + idx.toLong() * shentsize).toInt()
+            // 越界时用全零占位，不能过滤掉：下游 sections[sec.link]、
+            // rawSections[shstrndx] 全靠这个下标做 1:1 映射，一旦少一个元素，
+            // 后面每个节的 link/shstrndx 都会指向错误的节。
+            if (off < 0 || off.toLong() + shentsize > data.size) {
+                return@map RawSection(0, 0L, 0L, 0L, 0L, 0L, 0, 0, 0L, 0L)
+            }
             RawSection(
                 nameOffset = r.u32(off).toInt(),
                 type = r.u32(off + 4),
@@ -84,7 +90,10 @@ class ElfParser(private val data: ByteArray) {
             val dest = if (sec.type == 11L) dynSymbols else symbols
             for (i in 0 until count) {
                 val off = (sec.offset + i * sec.entsize).toInt()
-                if (off < 0 || off >= data.size) continue
+                // 只判 off 本身不够：64 位符号项要读到 off+24、32 位读到 off+16，
+                // 截断的符号表尾部会让 r.u64(off+16) 越过 ByteBuffer 边界。
+                val symbolEntryBytes = if (bits == 64) 24 else 16
+                if (off < 0 || off.toLong() + symbolEntryBytes > data.size) continue
                 val nameOffset: Int
                 val info: Int
                 val other: Int
@@ -142,15 +151,28 @@ class ElfParser(private val data: ByteArray) {
         val relocs = mutableListOf<RelocInfo>()
         for (sec in sections) {
             if (sec.type != 9L && sec.type != 4L) continue
-            val symtab = if (sec.link in sections.indices) {
+            // 重定位里的 st_name 下标是**符号表里的原始下标**，而 symbols/dynSymbols
+            // 两个列表在构建时跳过过空名符号，列表下标与表下标并不相等（符号表第 0 项
+            // 永远是 STN_UNDEF 空名，所以至少整体偏移一格）。必须按 tableIndex 精确匹配，
+            // 不能拿列表下标去 getOrNull，否则每条重定位的符号名都会指到相邻符号上。
+            val symtabByIndex = if (sec.link in sections.indices) {
                 val linked = sections[sec.link]
-                if (linked.type == 11L) dynSymbols else symbols
+                (if (linked.type == 11L) dynSymbols else symbols).associateBy { it.tableIndex }
             } else {
-                allSymbols
+                allSymbols.associateBy { it.tableIndex }
             }
             val count = if (sec.entsize > 0) (sec.size / sec.entsize).toInt() else 0
             for (i in 0 until count) {
                 val off = (sec.offset + i * sec.entsize).toInt()
+                // 64 位 RELA 条目 24 字节、REL 16 字节；32 位 RELA 12 字节、REL 8 字节。
+                // 截断的 .rela 节以前会在这里越界读到 ByteBuffer 之外并抛
+                // IndexOutOfBoundsException，现在只跳过读不满的那一条。
+                val relocEntryBytes = if (sec.type == 4L) {
+                    if (bits == 64) 24 else 12
+                } else {
+                    if (bits == 64) 16 else 8
+                }
+                if (off < 0 || off.toLong() + relocEntryBytes > data.size) continue
                 val relocOffset: Long
                 val info: Long
                 val addend: Long
@@ -170,7 +192,7 @@ class ElfParser(private val data: ByteArray) {
                         sec.name,
                         relocOffset,
                         relocType,
-                        symtab.getOrNull(symIndex)?.name.orEmpty(),
+                        symtabByIndex[symIndex]?.name.orEmpty(),
                         addend
                     )
             }
@@ -194,8 +216,12 @@ class ElfParser(private val data: ByteArray) {
         val offset = dynamicPhdr?.offset ?: dynamicSection?.offset
         val size = dynamicPhdr?.filesz ?: dynamicSection?.size
         if (offset == null || size == null || offset < 0 || size <= 0) return emptyList()
-        val start = offset.toInt().coerceIn(0, Int.MAX_VALUE)
-        val end = min(start + size.toInt(), Int.MAX_VALUE)
+        // 区间必须夹到真实文件长度：以前只夹到 Int.MAX_VALUE，一个声称
+        // filesz 很大但实际被截断的 PT_DYNAMIC 会让这个循环读到文件尾之外。
+        val start = offset.coerceIn(0L, data.size.toLong()).toInt()
+        val end = min(start.toLong() + size, data.size.toLong())
+            .coerceAtLeast(start.toLong())
+            .toInt()
         val entrySize = if (bits == 64) 16 else 8
         val out = mutableListOf<DynamicEntryInfo>()
         var off = start
@@ -211,8 +237,11 @@ class ElfParser(private val data: ByteArray) {
 
     private fun sectionBytes(section: SectionInfo): ByteArray {
         if (section.offset < 0 || section.size <= 0) return ByteArray(0)
-        val start = section.offset.toInt().coerceIn(0, data.size)
-        val end = min(data.size, start + section.size.toInt())
+        // 全部用 Long 运算再落到 Int：section.size.toInt() 对 >2 GiB 的节会变成
+        // 负数，min(data.size, start + 负数) 会让 copyOfRange 收到 end < start。
+        val start = section.offset.coerceIn(0L, data.size.toLong()).toInt()
+        val end = min(start.toLong() + section.size, data.size.toLong()).toInt()
+        if (end <= start) return ByteArray(0)
         return data.copyOfRange(start, end)
     }
 
@@ -274,8 +303,11 @@ class ElfParser(private val data: ByteArray) {
         val entsize: Long
     ) {
         fun bytes(data: ByteArray): ByteArray {
-            val start = offset.toInt().coerceIn(0, data.size)
-            val end = min(data.size, start + size.toInt().coerceAtLeast(0))
+            if (size <= 0) return ByteArray(0)
+            // 同 sectionBytes：Long 运算后再收敛到文件长度，避免 size 溢出成负数。
+            val start = offset.coerceIn(0L, data.size.toLong()).toInt()
+            val end = min(start.toLong() + size, data.size.toLong()).toInt()
+            if (end <= start) return ByteArray(0)
             return data.copyOfRange(start, end)
         }
     }

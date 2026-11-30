@@ -184,6 +184,12 @@ object RizinNativeEngine : NativeEngine {
 
     fun configureGhidra(context: Context): Boolean {
         if (!available()) return false
+        // rizin_core.cpp 的 writeTempSo 首选 getenv("TMPDIR")，其次才是硬编码的
+        // /data/user/0/com.soreverse.mcp/cache。Android 不会替 app 设置 TMPDIR，
+        // 这里补上之后临时 .so 就不再依赖包名：加 applicationIdSuffix 或改成别的
+        // applicationId，也不会让所有 Rizin 工具静默返回空结果。
+        runCatching { android.system.Os.setenv("TMPDIR", context.cacheDir.absolutePath, true) }
+            .onFailure { AppLog.w("RizinNativeEngine: setenv TMPDIR failed: ${it.message}") }
         return runCatching {
             val root = File(context.filesDir, "rizin")
             val plugins = File(context.applicationInfo.nativeLibraryDir)
