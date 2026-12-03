@@ -15,6 +15,7 @@ package com.soreverse.mcp.mcp
 import android.util.Base64
 import com.soreverse.mcp.core.AppLog
 import com.soreverse.mcp.core.HexCodec
+import com.soreverse.mcp.core.HookScriptStore
 import com.soreverse.mcp.core.bool
 import com.soreverse.mcp.core.doubleValue
 import com.soreverse.mcp.core.err
@@ -23,6 +24,7 @@ import com.soreverse.mcp.core.ok
 import com.soreverse.mcp.core.optNonBlankText
 import com.soreverse.mcp.core.str
 import com.soreverse.mcp.engine.REPORT_SAMPLE_LIMIT
+import java.io.File
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -159,6 +161,8 @@ object ToolCatalog {
                     "workspaceId" str "Workspace ID (from so_open)"
                     "editSessionId" str "Edit session ID (omit to export the pristine workspace copy)"
                     "maxBytes" int "Safety cap on returned bytes (default 33554432 = 32 MiB)"
+                    "toFile" bool "Write bytes under the app's export/ directory instead of returning base64; fetch it over GET /export/<fileName>. Ignores maxBytes."
+                    "fileName" str "File name used with toFile (plain name only, default workspace-<id>-<ts>.so)"
                 }
             )
         }
@@ -172,6 +176,51 @@ object ToolCatalog {
                 return err("WORKSPACE_REQUIRED", "workspaceId is required", "workspaceId")
             }
             val (bytes, architecture) = ctx.engine.snapshotBytes(workspaceId, args.str("editSessionId"))
+            // toFile：先落盘，再由 GET /export/<name> 流式取走，绕开 base64
+            // 的 33% 膨胀和"整块字节进内存拼 JSON"。这条分支刻意放在
+            // maxBytes 检查之前——大文件本来就是它存在的理由。
+            if (args.bool("toFile", false)) {
+                val root = File(
+                    ctx.context.getExternalFilesDir(null) ?: ctx.context.filesDir,
+                    "export"
+                )
+                if (!root.exists()) root.mkdirs()
+                val name = args.str("fileName").ifBlank {
+                    "workspace-${workspaceId.take(8)}-${System.currentTimeMillis()}.so"
+                }
+                if (name.contains('/') || name.contains('\\') || name.contains("..")) {
+                    return err(
+                        "INVALID_FILE_NAME",
+                        "fileName must be a plain file name (no separators, no '..')",
+                        "fileName",
+                        name
+                    )
+                }
+                val target = File(root, name)
+                // 先写 .tmp 再改名：进程中途被杀不会留下半截文件冒充成品。
+                val tmp = File(root, "$name.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    return err(
+                        "EXPORT_FAILED",
+                        "cannot finalize $name in export dir",
+                        "path",
+                        target.absolutePath
+                    )
+                }
+                val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
+                    "%02x".format(it)
+                }
+                return ok(
+                    JSONObject()
+                        .put("size", bytes.size)
+                        .put("architecture", architecture)
+                        .put("sha256", sha256)
+                        .put("file", target.absolutePath)
+                        .put("url", "/export/$name")
+                )
+            }
             val maxBytes = args.intValue("maxBytes", 32 * 1024 * 1024).coerceAtLeast(1024)
             if (bytes.size > maxBytes) {
                 return err(
@@ -3196,6 +3245,97 @@ object ToolCatalog {
         }
     ) { e, a, _ -> e.evidenceManifest(a.str("workspaceId"), a.optJSONArray("claims") ?: JSONArray()) }
 
+    // ── Hook 脚本库 ──
+
+    /**
+     * frida_hook / frida_script 都要求把 JS 内联进参数，用过即丢。实际调试里
+     * 同一段 SSL pinning、dlopen 记录脚本会反复用，所以给它们一个落盘的
+     * 资产库：存一次，之后按名字在任何会话里直接执行。
+     */
+    private val hookScript = object : ToolHandler {
+        override val meta = ToolMeta(
+            "hook_script",
+            "Hook 脚本库：保存/列出/读取/删除可复用的 Frida JS 脚本，并可直接在现有会话中执行",
+            "Reusable Frida JS script library. Persist a hook script once and run it by name against any live Frida session instead of pasting the source into every call. Actions: save, list, get, delete, run.",
+            "lowlevel",
+            ToolClass.EXTRA
+        ) {
+            objectSchema(
+                props {
+                    "action".oneOf("Script library action", "save", "list", "get", "delete", "run")
+                    "name" str "Script name, [A-Za-z0-9._-]{1,64}"
+                    "source" str "JavaScript source (required for action=save)"
+                    "tags" str "Free-form tags for action=save, e.g. ssl,pinning"
+                    "includeSource" bool "Include the JS body in list results (default false)"
+                    "sessionId" str "Frida session id (required for action=run, from dynamic_api frida_open)"
+                }
+            )
+        }
+
+        override fun handle(ctx: ToolContext, args: JSONObject): JSONObject {
+            val store = HookScriptStore(ctx.context)
+            val action = args.str("action", "list")
+            return when (action) {
+                "save" -> save(store, args)
+                "list" -> ok(JSONObject().put("scripts", store.list(args.bool("includeSource", false))))
+                "get" -> load(store, args)
+                "delete" -> remove(store, args)
+                "run" -> run(ctx, store, args)
+                else -> err(
+                    "UNKNOWN_ACTION",
+                    "action must be save|list|get|delete|run",
+                    "action",
+                    action
+                )
+            }
+        }
+
+        private fun save(store: HookScriptStore, args: JSONObject): JSONObject {
+            val name = args.str("name")
+            if (name.isBlank()) return err("NAME_REQUIRED", "name is required for save", "name")
+            val source = args.str("source")
+            if (source.isBlank()) return err("SOURCE_REQUIRED", "source is required for save", "source")
+            return try {
+                ok(store.save(name, source, args.str("tags")))
+            } catch (e: IllegalArgumentException) {
+                err("INVALID_SCRIPT", e.message ?: "invalid script", "name", name)
+            }
+        }
+
+        private fun load(store: HookScriptStore, args: JSONObject): JSONObject {
+            val name = args.str("name")
+            val found = store.get(name)
+            if (found == null) return err("SCRIPT_NOT_FOUND", "no script named $name", "name", name)
+            return ok(found)
+        }
+
+        private fun remove(store: HookScriptStore, args: JSONObject): JSONObject {
+            val name = args.str("name")
+            if (!store.delete(name)) return err("SCRIPT_NOT_FOUND", "no script named $name", "name", name)
+            return ok(JSONObject().put("deleted", true).put("name", name.trim()))
+        }
+
+        private fun run(ctx: ToolContext, store: HookScriptStore, args: JSONObject): JSONObject {
+            val sessionId = args.str("sessionId")
+            if (sessionId.isBlank()) {
+                return err("SESSION_REQUIRED", "sessionId is required for run", "sessionId")
+            }
+            val name = args.str("name")
+            val source = store.readSource(name)
+            if (source == null) return err("SCRIPT_NOT_FOUND", "no script named $name", "name", name)
+            val result = ctx.engine.dynamicDispatch(
+                "",
+                "",
+                "frida_script",
+                "",
+                JSONArray().put(sessionId).put(source)
+            )
+            // dispatch 出错时返回的是 err 信封（ok=false），不能无条件覆盖。
+            if (!result.has("ok")) result.put("ok", true)
+            return result.put("scriptName", name)
+        }
+    }
+
     // ── Registry ──
 
     val ALL: List<ToolHandler> = listOf(
@@ -3208,7 +3348,7 @@ object ToolCatalog {
         emulateCall, emulateDump,
         unidbgSession, unidbgMemory, unidbgDebug, unidbgBatch,
         diffSo,
-        rizinApi, liefApi, unidbgApi, xansoApi, dynamicApi,
+        rizinApi, liefApi, unidbgApi, xansoApi, dynamicApi, hookScript,
         jniApi, packerApi, obfuscApi, strDecryptApi, antiDebugApi, importApi,
         sessionOpen, sessionHistory, sessionAudit,
         buildSo,

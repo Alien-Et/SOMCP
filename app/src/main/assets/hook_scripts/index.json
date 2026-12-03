@@ -1,0 +1,22 @@
+{
+  "scripts": [
+    {
+      "name": "ssl-unpin",
+      "file": "ssl-unpin.js",
+      "tags": "ssl,network,mitm",
+      "description": "绕过 Java 层 TrustManager / SSLContext.init 和 OkHttp CertificatePinner，方便抓 HTTPS 流量"
+    },
+    {
+      "name": "trace-dlopen",
+      "file": "trace-dlopen.js",
+      "tags": "dlopen,loader,shell",
+      "description": "记录 dlopen / android_dlopen_ext 调用，定位运行时动态加载的壳、加固库和插件模块"
+    },
+    {
+      "name": "trace-file-open",
+      "file": "trace-file-open.js",
+      "tags": "fs,trace,antidebug",
+      "description": "记录 open / openat / fopen 路径，观察配置、密钥文件和反调试探测"
+    }
+  ]
+}

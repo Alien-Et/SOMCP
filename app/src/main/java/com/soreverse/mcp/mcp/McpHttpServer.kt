@@ -45,6 +45,7 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.delete
@@ -276,6 +277,70 @@ class McpHttpServer(private val context: Context, private val port: Int, private
                         JSONObject().put("ok", true).put("server", "somcp").toString(),
                         ContentType.Application.Json
                     )
+                }
+                // ── 导出目录 HTTP 下载 ─────────────────────────────────
+                // base64 之外的第二条通道：workspace_export 的 toFile 模式把
+                // 文件写进 export/，客户端直接用 curl 拉，不必把几十 MB 的
+                // 字节塞进 JSON（base64 还会再膨胀 33%）。仅暴露 export/，
+                // 路径穿越由 resolveExportFile 的 canonical 前缀校验挡住。
+                get("/export") {
+                    if (call.rejectUntrustedOrigin()) return@get
+                    if (!call.authorized()) {
+                        call.respondText(
+                            authError().toString(),
+                            ContentType.Application.Json,
+                            status = HttpStatusCode.Unauthorized
+                        )
+                        return@get
+                    }
+                    call.respondText(
+                        listExportFiles().toString(),
+                        ContentType.Application.Json
+                    )
+                }
+                get("/export/{file}") {
+                    if (call.rejectUntrustedOrigin()) return@get
+                    if (!call.authorized()) {
+                        call.respondText(
+                            authError().toString(),
+                            ContentType.Application.Json,
+                            status = HttpStatusCode.Unauthorized
+                        )
+                        return@get
+                    }
+                    val target = resolveExportFile(call.parameters["file"].orEmpty())
+                    if (target == null) {
+                        call.respondText(
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", "file not found or illegal path")
+                                .toString(),
+                            ContentType.Application.Json,
+                            status = HttpStatusCode.NotFound
+                        )
+                        return@get
+                    }
+                    call.response.header(
+                        "Content-Disposition",
+                        "attachment; filename=\"${target.name}\""
+                    )
+                    try {
+                        call.respondOutputStream(ContentType.Application.OctetStream) {
+                            target.inputStream().use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    write(buffer, 0, read)
+                                    flush()
+                                }
+                            }
+                        }
+                    } catch (io: java.io.IOException) {
+                        // 客户端中途断开（curl 被 Ctrl-C、续传探测）是常态，
+                        // 记 info 就够，不该污染错误日志。
+                        AppLog.i("export stream aborted: ${target.name}: ${io.message}")
+                    }
                 }
                 get("/mcp") {
                     if (call.rejectUntrustedOrigin()) return@get
@@ -945,6 +1010,46 @@ class McpHttpServer(private val context: Context, private val port: Int, private
      * standard refusal and the workspace id is quarantined, which also refuses
      * every later call (read / xref / edit / build) that mentions it.
      */
+    /**
+     * 导出目录。与 workspace_export(toFile=true) 的落点保持一致：走 external
+     * files 是为了让用户能在文件管理器里直接看到，卸载应用时随之清理。
+     */
+    private fun exportRoot(): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "export")
+            .apply { if (!exists()) mkdirs() }
+
+    /**
+     * 把 URL 里的文件名解析成 export/ 下的真实文件。
+     * 只接受单段文件名；canonical 前缀校验是防穿越的最后一道闸
+     * （`..`、软链、编码后的分隔符在这里都会失效）。
+     */
+    private fun resolveExportFile(rawName: String): File? {
+        val name = rawName.trim()
+        if (name.isEmpty() || name.contains('/') || name.contains('\\') || name.contains("..")) return null
+        val root = exportRoot().canonicalFile
+        val candidate = File(root, name).canonicalFile
+        if (!candidate.path.startsWith(root.path + File.separator)) return null
+        return candidate.takeIf { it.isFile }
+    }
+
+    /** GET /export 的目录清单，按修改时间倒序。 */
+    private fun listExportFiles(): JSONObject {
+        val root = exportRoot()
+        val files = JSONArray()
+        root.listFiles()?.asSequence()?.filter { it.isFile }
+            ?.sortedByDescending { it.lastModified() }
+            ?.forEach { f ->
+                files.put(
+                    JSONObject()
+                        .put("name", f.name)
+                        .put("size", f.length())
+                        .put("mtime", f.lastModified())
+                        .put("url", "/export/${f.name}")
+                )
+            }
+        return JSONObject().put("ok", true).put("dir", root.absolutePath).put("files", files)
+    }
+
     private fun bridgedCall(name: String, args: JSONObject): JSONObject = JSONObject().put("error", "APK MCP bridge removed")
 
     private fun io.ktor.server.application.ApplicationCall.authorized(): Boolean {

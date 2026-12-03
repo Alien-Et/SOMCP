@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -69,6 +70,7 @@ private fun settingsTitle(t: UiText, dest: SettingsDest): String = when (dest) {
     SettingsDest.Export -> if (t.zh) "导出" else "Export"
     SettingsDest.Audit -> if (t.zh) "编辑校验与审计" else "Edit & Audit"
     SettingsDest.Blutter -> "Blutter"
+    SettingsDest.FridaServer -> "Frida Server"
     SettingsDest.Probe -> t.externalProbe
     SettingsDest.ToolStats -> if (t.zh) "工具调用审计" else "Tool Call Audit"
     SettingsDest.Disclaimer -> t.disclaimer
@@ -288,6 +290,13 @@ internal fun SettingsHub(
                         { onDest(SettingsDest.Blutter) }
                     )
                     SettingsListRow(
+                        "Frida Server",
+                        if (t.zh) "导入、部署与保活" else "Import, deploy, keep alive",
+                        Icons.Default.Terminal,
+                        AppPalette.orange,
+                        { onDest(SettingsDest.FridaServer) }
+                    )
+                    SettingsListRow(
                         if (t.zh) "探测" else "Probe",
                         if (t.zh) "环境探测" else "Environment probe",
                         Icons.Default.BugReport,
@@ -372,6 +381,8 @@ internal fun SettingsHub(
                             SettingsDest.Audit -> SettingsAuditPage(t, settings)
 
                             SettingsDest.Blutter -> SettingsBlutterPage(t)
+
+                            SettingsDest.FridaServer -> SettingsFridaServerPage(t)
 
                             SettingsDest.Probe -> SettingsProbePage(t, settings)
 

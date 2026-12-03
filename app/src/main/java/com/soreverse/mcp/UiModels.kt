@@ -30,6 +30,7 @@ internal enum class SettingsDest {
     Export,
     Audit,
     Blutter,
+    FridaServer,
     Probe,
     ToolStats,
     Disclaimer,
