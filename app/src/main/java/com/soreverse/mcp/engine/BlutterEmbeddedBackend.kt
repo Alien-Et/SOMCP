@@ -163,6 +163,33 @@ internal class BlutterEmbeddedBackend(private val context: Context, private val 
             }
         }
 
+        /**
+         * fler 打包的引擎把产物写在 libapp 同目录的 blutter-artifacts/ 下，
+         * 而这个目录会和输入一起被 finish() 删掉。这里在提交结果前，把能直接
+         * 看的几个文件复制到 MCP 的 export 目录，/export 页面就能下载了。
+         *
+         * 只搬 pp.txt / objs.txt / blutter_frida.js：asm/ 和 ida_script/ 动辄
+         * 几十万个碎片文件，复制过去既慢又占空间，价值远不如这三份。
+         */
+        private fun preserveArtifacts(): List<String> {
+            val source = libraries.libapp.parentFile?.let { File(it, "blutter-artifacts") } ?: return emptyList()
+            if (!source.isDirectory) return emptyList()
+            val export = File(context.getExternalFilesDir(null) ?: context.filesDir, "export")
+            if (!export.isDirectory && !export.mkdirs()) return emptyList()
+            val prefix = "blutter-" + jobId.take(8) + "-"
+            val written = mutableListOf<String>()
+            for (name in listOf("pp.txt", "objs.txt", "blutter_frida.js")) {
+                val file = File(source, name)
+                if (!file.isFile || file.length() == 0L) continue
+                val target = File(export, prefix + name)
+                runCatching {
+                    file.copyTo(target, overwrite = true)
+                    written += target.name
+                }
+            }
+            return written
+        }
+
         private fun commitOutput() {
             check(output.isFile) { "Runner did not create a result" }
             check(output.length() in 2..MAX_RESULT_BYTES) {
@@ -231,6 +258,8 @@ internal class BlutterEmbeddedBackend(private val context: Context, private val 
                 )
             val key = cacheKey(libraries, descriptor.sha256, options.toString())
             store.update(jobId, "running", "committing")
+            val exported = preserveArtifacts()
+            if (exported.isNotEmpty()) result.put("exportedArtifacts", org.json.JSONArray(exported))
             store.commit(jobId, result, key)
             finish()
         }

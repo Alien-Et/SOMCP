@@ -3513,6 +3513,7 @@
   "matrixVersion": "2026.07.1",
   "protocolVersion": 1,
   "runners": [
+{"abi":"arm64-v8a","analysis":true,"blutterCommit":"fler-dart-v0.4.6","buildStatus":"passed","compatibilityKey":"fler3107","compressedPointers":true,"dartVersion":"3.10.7","exports":["blutter_analyze"],"flutterVersions":["3.38.0","3.38.1","3.38.2","3.38.3","3.38.4","3.38.5","3.38.6","3.38.7","3.38.8","3.38.9","3.38.10"],"libraryName":"blutter_fler3107","protocolVersion":1,"runnerId":"dart-3_10_7-fler3107","sha256":"813638a465905e082b5f56dc9e8c0de656bfba45c59089d0e935416e63c9075f","smokeStatus":"not_run","snapshotAliases":["1ce86630892e2dca9a8543fdb8ed8e22"],"staticStatus":"passed","status":"embedded","upstreamCommit":"fler-dart-v0.4.6"},
     {
       "abi": "arm64-v8a",
       "analysis": true,

@@ -160,6 +160,24 @@ jobs:
           KS_STORE_PASS: ${{ secrets.PASSWORD }}
         run: bash tools/ci/restore-keystore.sh
 
+      # The 82 MB frida-server binary is gitignored (see .gitignore), so a fresh
+      # checkout has an empty assets/frida-server/ and the app would ship with a
+      # built-in Frida page that has nothing to deploy. Fetch it here, and fail
+      # the build if the download or the architecture check does not pass —
+      # silently building an APK without it is worse than failing.
+      - name: Fetch bundled frida-server
+        env:
+          FRIDA_SERVER_VERSION: "17.30.1"
+        run: bash tools/fetch-frida-server.sh "$FRIDA_SERVER_VERSION"
+
+      - name: Verify bundled frida-server
+        run: |
+          set -euo pipefail
+          test -s app/src/main/assets/frida-server/arm64
+          test -s app/src/main/assets/frida-server/version.txt
+          file app/src/main/assets/frida-server/arm64 | grep -q "ARM aarch64"
+          echo "frida-server $(cat app/src/main/assets/frida-server/version.txt) bundled"
+
       - name: Build release APKs
         env:
           # Read by app/build.gradle.kts so no plaintext keystore.properties is

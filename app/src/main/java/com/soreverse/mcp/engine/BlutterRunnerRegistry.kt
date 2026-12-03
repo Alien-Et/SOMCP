@@ -245,6 +245,17 @@ internal object BlutterRunnerManifest {
 }
 
 internal class BlutterRunnerRegistry(private val context: Context) {
+    private companion object {
+        /** fler 引擎的 .so 文件名（jniLibs 下是 lib<name>.so）。 */
+        const val FLER_RUNNER_LIBRARY = "blutter_fler3107"
+
+        /** 该 .so 的 sha256，构建产物变了要同步更新。 */
+        const val FLER_RUNNER_SHA256 = "813638a465905e082b5f56dc9e8c0de656bfba45c59089d0e935416e63c9075f"
+
+        /** Dart 3.10.x 全系列共用的 AOT 快照哈希。 */
+        const val FLER_RUNNER_SNAPSHOT = "1ce86630892e2dca9a8543fdb8ed8e22"
+    }
+
     private val manifest by lazy { loadManifest() }
     val upstreamCommit: String get() = manifest.optString("upstreamCommit")
 
@@ -256,13 +267,48 @@ internal class BlutterRunnerRegistry(private val context: Context) {
      * 未覆盖的 Dart 版本时才会被选中。
      */
     val runners: List<BlutterRunnerDescriptor> by lazy {
-        val embedded = BlutterRunnerManifest.runners(manifest, "embedded")
+        val declared = BlutterRunnerManifest.runners(manifest, "embedded")
+        val embedded = declared + builtinFallback(declared)
         val local = runCatching { BlutterEngineStore(context).localRunners() }.getOrDefault(emptyList())
         if (local.isEmpty()) {
             embedded
         } else {
             embedded + local.filter { candidate -> embedded.none { it.runnerId == candidate.runnerId } }
         }
+    }
+
+    /**
+     * 清单里没写、但确实打进 APK 的 runner。
+     *
+     * `release.yml` 的「Build Blutter runners」会用自己编出来的矩阵**整体覆盖**
+     * `assets/blutter/runners.json`，手写的条目会被冲掉；而
+     * `jniLibs/arm64-v8a/libblutter_fler3107.so` 是随 APK 走的。这里补一条，
+     * 让「清单」和「实际打包的 .so」始终对得上 —— 否则那 13 MB 会变成既不
+     * 能被选中、也不会报错的死重量。
+     *
+     * 这个引擎来自 fler-dart，只导出 `blutter_analyze(libapp, db, outDir)`，
+     * native 桥见到没有 `blutter_run_fd` 时会自动走适配路径。
+     */
+    private fun builtinFallback(declared: List<BlutterRunnerDescriptor>): List<BlutterRunnerDescriptor> {
+        if (declared.any { it.libraryName == FLER_RUNNER_LIBRARY }) return emptyList()
+        return listOf(
+            BlutterRunnerDescriptor(
+                runnerId = "dart-3_10_7-fler3107",
+                dartVersion = "3.10.7",
+                engineRevision = null,
+                abi = "arm64-v8a",
+                compressedPointers = true,
+                analysis = true,
+                sha256 = FLER_RUNNER_SHA256,
+                source = "embedded",
+                libraryName = FLER_RUNNER_LIBRARY,
+                upstreamCommit = "fler-dart-v0.4.6",
+                snapshotAliases = listOf(FLER_RUNNER_SNAPSHOT),
+                engineRevisions = emptyList(),
+                flutterVersions = (0..10).map { "3.38.$it" },
+                snapshotHashes = setOf(FLER_RUNNER_SNAPSHOT)
+            )
+        )
     }
 
     fun select(requirement: BlutterRunnerRequirement): BlutterRunnerDescriptor? = BlutterRunnerMatcher.select(requirement, runners)
