@@ -1,0 +1,31 @@
+diff --git a/librz/core/linux_heap_glibc.c b/librz/core/linux_heap_glibc.c
+index bff6f20..e0d7ef8 100644
+--- a/librz/core/linux_heap_glibc.c
++++ b/librz/core/linux_heap_glibc.c
+@@ -936,6 +936,7 @@ static bool GH(parse_tls_data)(RzCore *core, RZ_NONNULL RzDebugPid *th, GHT tid)
+  * Resolves the TLS base for every thread and parse to identify the tcache structures.
+  */
+ 
++#if DEBUGGER // RZIN_DEBUGGER_OFF_TLS: native debug backend is excluded when -Ddebugger=false
+ static void GH(resolve_tcache_perthread)(RZ_NONNULL RzCore *core) {
+ 	RzDebugPid *th;
+ 	RzListIter *it;
+@@ -958,8 +959,10 @@ static void GH(resolve_tcache_perthread)(RZ_NONNULL RzCore *core) {
+ 		}
+ 	}
+ }
++#endif // RZIN_DEBUGGER_OFF_TLS
+ 
+ RZ_API RZ_OWN bool GH(resolve_heap_tcache)(RZ_NONNULL RzCore *core, GHT arena_base) {
++#if DEBUGGER // RZIN_DEBUGGER_OFF_TLS
+ 	RzDebug *dbg = core->dbg;
+ 
+ 	if (dbg->threads) {
+@@ -967,6 +970,7 @@ RZ_API RZ_OWN bool GH(resolve_heap_tcache)(RZ_NONNULL RzCore *core, GHT arena_ba
+ 		(core);
+ 		return true;
+ 	}
++#endif // RZIN_DEBUGGER_OFF_TLS
+ 
+ 	// Only main thread is present
+ 	RzList *bins = GH(rz_heap_tcache_content)(core, arena_base);

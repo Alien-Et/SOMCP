@@ -25,10 +25,31 @@ RIZIN_REPO="https://github.com/rizinorg/rizin.git"
 DEST="third_party/rizin-src"
 ATTEMPTS=3
 RIZIN_TAG="${RIZIN_TAG:-v0.8.0}"
+PATCH_FILE="$SCRIPT_DIR/../../third_party/patches/rizin-0.8.0-debugger-off-tls.patch"
 
 echo "::notice::Rizin 版本: $RIZIN_TAG"
 
+# 【2026-12 改：修补 -Ddebugger=false 的链接期 undefined symbol】
+# rizin v0.8.0 在 debugger 关闭时仍把 linux_heap_glibc.c 的 tcache-per-thread
+# 逻辑编进 librz_core，可它引用的 rz_debug_get_tls / rz_debug_native_threads
+# 只存在于被裁掉的 native debug 后端（librz/debug/meson.build:24 的
+# `if has_debugger`）。链接 binrz/blob/rizin 与 test/unit/* 时必然报
+# undefined symbol（c 文件 948/952 行），整步 native 构建红。
+# 补丁用 #if DEBUGGER 把这段包起来 —— 无 debugger 时 dbg->threads 恒为 NULL，
+# 该分支本就是死代码，语义不变。幂等：重复执行不会二次打补丁。
+apply_rizin_patch() {
+  local target="$DEST/librz/core/linux_heap_glibc.c"
+  [ -f "$PATCH_FILE" ] || return 0
+  grep -q "RZIN_DEBUGGER_OFF_TLS" "$target" 2>/dev/null && return 0
+  if ! patch -p1 -N --forward -d "$DEST" <"$PATCH_FILE" >/dev/null; then
+    echo "::error::failed to apply $(basename "$PATCH_FILE") at $DEST"
+    exit 1
+  fi
+  echo "[ci] applied patch: $(basename "$PATCH_FILE")"
+}
+
 if [ -d "$DEST/librz/include" ]; then
+  apply_rizin_patch
   echo "[ci] $DEST already present; reusing"
   exit 0
 fi
@@ -36,6 +57,7 @@ fi
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if git clone --depth 1 --branch "$RIZIN_TAG" "$RIZIN_REPO" "$DEST"; then
     echo "[ci] cloned rizin $RIZIN_TAG"
+    apply_rizin_patch
     exit 0
   fi
   rm -rf "$DEST"
