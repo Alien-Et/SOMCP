@@ -97,8 +97,11 @@ jobs:
             fi
           fi
           # Must look like a version tag, and must actually exist as a tag.
-          if ! printf '%s' "$REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::'$REF_NAME' is not a release tag (expected vX.Y.Z). Push the tag from your workstation first: git tag $REF_NAME && git push origin $REF_NAME"
+          # 后缀 (-r2/-r6/... 这类本地迭代标记) 是允许的：fork 上经常在同一个
+          # 语义版本上连打几轮修复包，只用三段式会把这些标签判成非法，导致
+          # 整个 job 在第一步就 exit 1（实测 v2.0.0-r6 就这么挂的）。
+          if ! printf '%s' "$REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::'$REF_NAME' is not a release tag (expected vX.Y.Z or vX.Y.Z-suffix). Push the tag from your workstation first: git tag $REF_NAME && git push origin $REF_NAME"
             exit 1
           fi
           if ! git rev-parse -q --verify "refs/tags/$REF_NAME" >/dev/null; then
@@ -832,6 +835,8 @@ jobs:
           # side branch can therefore see none; fall back to the highest other
           # version tag so the notes still name a real predecessor.
           if [ -z "$PREV_TAG" ]; then
+            # 这里仍然只挑三段式版本作为「上一版本」：-rN 后缀标签是同版本的
+            # 重打包，拿它当基线会让 release notes 只显示一条无意义的提交。
             PREV_TAG=$(git tag --sort=-v:refname \
               | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
               | grep -vxF "$RELEASE_TAG" \
