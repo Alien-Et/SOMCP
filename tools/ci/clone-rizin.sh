@@ -13,14 +13,14 @@
 # 但只要 rizin 一发新版本，native 侧的 ABI 就可能变，而 app/src/main/cpp 是按
 # 具体版本适配的 —— 2026-12 的 v0.9.1 就把 rz_diff_bytes_new 从 5 个参数改回
 # 4 个（v0.8.0 加的 ignore 回调被去掉），rizin_core.cpp 里按 0.8.0 写的调用
-# 立刻编译失败，整条流水线红在 native 构建上。本地验证用的是 v0.8.0，
-CI 必须
-# 和本地说同一个版本，否则"本地能编、CI 编不过"永远无法收敛。
+# 立刻编译失败，整条流水线红在 native 构建上。本地验证用的是 v0.8.0，CI 必
+# 须和本地说同一个版本，否则"本地能编、CI 编不过"永远无法收敛。
 #
 # 需要升级 rizin 时：改 RIZIN_TAG，同时改 app/src/main/cpp 里的适配代码，并
 # 在本地把 native 全量编一遍验证过再推。可用同名环境变量临时覆盖。
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RIZIN_REPO="https://github.com/rizinorg/rizin.git"
 DEST="third_party/rizin-src"
 ATTEMPTS=3
