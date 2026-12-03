@@ -2,6 +2,33 @@
 
 # 更新日志
 
+## 2.0.1
+
+三处实测反馈的问题，加上 Blutter 引擎按需下载。
+
+- **设置页按返回键直接退出 App**。`MainActivity` 原来把「预测返回」和「普通
+  返回」拆成两个互斥处理器，SDK>=34 且开着预测返回时把 `OnBackPressedCallback`
+  置为 `enabled=false`，指望 Compose 的 `PredictiveBackHandler` 兜住；一旦它没
+  生效（手势没走预测流程、或物理键走普通 `onBackPressed`），两边都没有回调接管，
+  系统直接 `finish()`。现在只留一个回调，设置内任意位置按返回都回服务首页，并把
+  dest 复位到 Root，下次进设置是干净首页。宿主 Activity 也改为逐层解包 Context，
+  避免 `ContextThemeWrapper` 导致强转失败。
+- **Frida 页面「进程在跑」绿灯但 27042 不通**。`isRunning()` 用
+  `pgrep -f /data/local/tmp/frida-server` 探活，而 `RootShell.exec` 是
+  `su -c "<命令>"`，那个 sh 自己的 cmdline 里就含这个路径，永远命中自己，于是
+  真正的启动失败全被伪装成"端口不通"。改为先 `pidof frida-server`、兜底
+  `pgrep -f '[f]rida-server'`，启动输出重定向到 `/data/local/tmp/frida-server.log`，
+  失败时把日志带回页面显示。同时修正页面上"不内置任何 frida-server"这句与事实
+  矛盾的文案。
+- **Blutter 页写死版本号**。原来是硬编码文案「Flutter 3.44.x · Dart 3.12.2」，
+  往 APK 里塞多少引擎都不变。现在从注册表实际读取，分「内置引擎 / 已下载 /
+  可下载」三组展示；新增 `BlutterEngineDownloader`，从 fler-dart 仓库下载任意
+  Dart 版本的预编译引擎（七级压缩包解出 `.so`，sha256 校验，失败清临时文件）。
+  `BlutterRunnerRegistry` 的引擎列表原来 `by lazy` 进程内只算一次，下载后永远选
+  不到新引擎，改为按引擎目录 mtime 判缓存，任何实例都能感知变化。
+  `BlutterEngineStore` 的 `snapshotHashes` 补上 coverage 表，使一个 snapshot hash
+  覆盖整个小版本系列（Dart 3.10.x 全系共用 `1ce86630892e2dca9a8543fdb8ed8e22`）。
+
 ## 未发布（81 工具全量实测）
 
 以某 Flutter 应用（150 MB APK / 66 SO）为样本跑完 81 个工具后修掉 5 个真 bug。
