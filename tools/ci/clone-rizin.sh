@@ -8,13 +8,13 @@
 # 不该有两种可靠性。这里统一成带重试的版本（成功路径完全不变，失败路径从
 # "立即失败"变成"三次 + 15 秒间隔后失败，并给出可操作提示"）。
 #
-# 【2026-12 改：从"永远取最新 release"改为 pin v0.8.0】
-# 原来取最新 release，理由是 rizin master 是移动靶、rz-ghidra 只跟 release。
-# 但只要 rizin 一发新版本，native 侧的 ABI 就可能变，而 app/src/main/cpp 是按
-# 具体版本适配的 —— 2026-12 的 v0.9.1 就把 rz_diff_bytes_new 从 5 个参数改回
-# 4 个（v0.8.0 加的 ignore 回调被去掉），rizin_core.cpp 里按 0.8.0 写的调用
-# 立刻编译失败，整条流水线红在 native 构建上。本地验证用的是 v0.8.0，CI 必
-# 须和本地说同一个版本，否则"本地能编、CI 编不过"永远无法收敛。
+# 【2026-12 改：pin v0.9.1，与 rz-ghidra 的 pin 同代】
+# 原来取"最新 release"是移动靶：rizin 一发新版，native ABI 就会变。但 pin 到
+# v0.8.0 又走不通 —— 整个 rz-ghidra 适配链路（build-rz-ghidra-android.sh 里针对
+# librz/type/pf/pf_parser.c 的 ldexpf 补丁、third_party/rz-ghidra 的 gitlink）
+# 是按 0.9.x 这代源码写的，用 0.8.0 去编会在 ghidra 插件阶段撞上大量 API 差异。
+# v0.9.1 与 app/src/main/cpp 的唯一差异是 rz_diff_bytes_new：0.8.0 加过第 5 个
+# ignore 回调参数，0.9 又去掉了，rizin_core.cpp 已按 4 参适配。
 #
 # 需要升级 rizin 时：改 RIZIN_TAG，同时改 app/src/main/cpp 里的适配代码，并
 # 在本地把 native 全量编一遍验证过再推。可用同名环境变量临时覆盖。
@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RIZIN_REPO="https://github.com/rizinorg/rizin.git"
 DEST="third_party/rizin-src"
 ATTEMPTS=3
-RIZIN_TAG="${RIZIN_TAG:-v0.8.0}"
+RIZIN_TAG="${RIZIN_TAG:-v0.9.1}"
 PATCH_FILE="$SCRIPT_DIR/../../third_party/patches/rizin-0.8.0-debugger-off-tls.patch"
 
 echo "::notice::Rizin 版本: $RIZIN_TAG"
@@ -39,12 +39,15 @@ echo "::notice::Rizin 版本: $RIZIN_TAG"
 # 该分支本就是死代码，语义不变。幂等：重复执行不会二次打补丁。
 apply_rizin_patch() {
   local target="$DEST/librz/core/linux_heap_glibc.c"
-  [ -f "$PATCH_FILE" ] || return 0
+  [ -f "$PATCH_FILE" ] && [ -f "$target" ] || return 0
   grep -q "RZIN_DEBUGGER_OFF_TLS" "$target" 2>/dev/null && return 0
-  if ! patch -p1 -N --forward -d "$DEST" <"$PATCH_FILE" >/dev/null; then
-    echo "::error::failed to apply $(basename "$PATCH_FILE") at $DEST"
-    exit 1
+  # 该补丁只对 v0.8.0 有意义（0.9.x 已重写这段代码）。先用 --dry-run 探一次：
+  # 打不上就跳过，不让整步 red —— 版本一换，这里不该成为新的失败点。
+  if ! patch -p1 -N --forward --dry-run -d "$DEST" <"$PATCH_FILE" >/dev/null 2>&1; then
+    echo "[ci] skip $(basename "$PATCH_FILE"): not applicable to $RIZIN_TAG"
+    return 0
   fi
+  patch -p1 -N --forward -d "$DEST" <"$PATCH_FILE" >/dev/null
   echo "[ci] applied patch: $(basename "$PATCH_FILE")"
 }
 

@@ -1326,10 +1326,10 @@ Java_com_soreverse_mcp_nativecore_RizinNativeEngine_rzDiff(
     env->GetByteArrayRegion(jbytesA, 0, lenA, reinterpret_cast<jbyte*>(bufA.data()));
     env->GetByteArrayRegion(jbytesB, 0, lenB, reinterpret_cast<jbyte*>(bufB.data()));
 
-    // Rizin 0.8.0 给 rz_diff_bytes_new 增加了第 5 个 ignore 回调参数；传 nullptr
-    // 表示不过滤任何字节，与 0.7.x 的 4 参重载语义一致。
+    // Rizin 0.9.1 的 rz_diff_bytes_new 是 4 参（0.8.0 曾加过第 5 个 ignore
+    // 回调参数，0.9 又把它去掉了）。CLONE 的 rizin 版本是 v0.9.1，与之对齐。
     RzDiff* diff = rz_diff_bytes_new(bufA.data(), (ut32)bufA.size(),
-                                      bufB.data(), (ut32)bufB.size(), nullptr);
+                                      bufB.data(), (ut32)bufB.size());
     if (!diff) return env->NewStringUTF("{\"error\":\"diff\"}");
 
     double ratio = 0.0;

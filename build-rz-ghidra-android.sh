@@ -66,8 +66,13 @@ fi
 # shared-lib link (-Wl,--no-undefined) fails on android-26.
 # Replace with (float)ldexp((double)…), which is available on all API levels.
 # sed is idempotent: once applied the ldexpf( pattern is gone.
-sed -i 's/float val = ldexpf((float)man, -24);/float val = (float)ldexp((double)man, -24);/' \
-    "$RIZIN_SRC/librz/type/pf/pf_parser.c"
+# 文件不存在时（更早的 rizin 版本还没有 pf/ 目录）直接跳过，不要让 sed 的
+# 非零退出在 set -e 下终止整个构建。
+PF_PARSER="$RIZIN_SRC/librz/type/pf/pf_parser.c"
+if [ -f "$PF_PARSER" ]; then
+    sed -i 's/float val = ldexpf((float)man, -24);/float val = (float)ldexp((double)man, -24);/' \
+        "$PF_PARSER"
+fi
 
 # Cross-template per ABI (exist in repo; tokens rewritten for Linux below).
 ABIS=(arm64-v8a armeabi-v7a x86 x86_64)
