@@ -207,6 +207,22 @@ jobs:
           # never block or regress the release.
           BLUTTER_MAX_RUNNERS: "1" bash tools/blutter-matrix/build-blutter-runners.sh
 
+      # Same as build.yml: the 82 MB frida-server binary is gitignored, so a
+      # clean checkout has an empty assets/frida-server/. Without this step the
+      # release APK ships a "built-in" Frida page with nothing to deploy.
+      - name: Fetch bundled frida-server
+        env:
+          FRIDA_SERVER_VERSION: "17.30.1"
+        run: bash tools/fetch-frida-server.sh "$FRIDA_SERVER_VERSION"
+
+      - name: Verify bundled frida-server
+        run: |
+          set -euo pipefail
+          test -s app/src/main/assets/frida-server/arm64
+          test -s app/src/main/assets/frida-server/version.txt
+          file app/src/main/assets/frida-server/arm64 | grep -q "ARM aarch64"
+          echo "frida-server $(cat app/src/main/assets/frida-server/version.txt) bundled"
+
       - name: Restore release signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE }}
