@@ -83,3 +83,6 @@ AGENTS.md
 # Local Blutter engine build output (large binary artifacts; CI uploads these
 # as release assets, they are never committed)
 /dist/
+
+# 内置 frida-server 二进制（82MB），用 tools/fetch-frida-server.sh 拉取
+app/src/main/assets/frida-server/arm64

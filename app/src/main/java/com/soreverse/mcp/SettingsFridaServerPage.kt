@@ -97,7 +97,23 @@ internal fun SettingsFridaServerPage(t: UiText) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
-                StatusLine(if (t.zh) "已导入" else "Imported", status.optBoolean("imported"))
+                Text(
+                    when (status.optString("source")) {
+                        "imported" -> if (t.zh) "当前来源：自定义导入" else "Source: imported binary"
+
+                        "builtin" -> (if (t.zh) "当前来源：内置官方版 " else "Source: builtin ") +
+                            status.optString("builtinVersion")
+
+                        else -> if (t.zh) "当前来源：无可用二进制" else "Source: none"
+                    },
+                    modifier = Modifier.padding(top = 8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                StatusLine(
+                    if (t.zh) "自定义导入" else "Custom import",
+                    status.optBoolean("imported")
+                )
                 StatusLine(if (t.zh) "Root 可用" else "Root available", status.optBoolean("root"))
                 StatusLine(if (t.zh) "进程在跑" else "Process running", status.optBoolean("running"))
                 StatusLine(

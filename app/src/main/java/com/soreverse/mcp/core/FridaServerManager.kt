@@ -14,16 +14,22 @@ import java.net.Socket
  * 背景：SOMCP 的 FridaBridge 是自研 DBus 客户端，只负责连 127.0.0.1:27042，
  * 前提是那一端已经有 frida-server 在跑。真正在手机上用时这一步最容易卡住：
  * 版本要和目标架构对上、要推到 /data/local/tmp、要 chmod、su 会话退出后
- * 进程还得活着。这里把"导入 → 推送 → 启动 → 探活"收成一个可重复执行的动作。
+ * 进程还得活着。这里把"取二进制 → 推送 → 启动 → 探活"收成一个可重复执行的动作。
  *
- * 刻意不内置二进制：包体已经 69 MB，而且需要 root 动态调试的人通常已有
- * 自己那份 frida-server。改为从设置页选文件导入，用户自己控制版本。
+ * 二选一的来源：
+ *  1. 内置：assets 里的官方 arm64 frida-server（版本见 assets/frida-server/version.txt）
+ *  2. 用户导入：从设置页选一个 ELF，覆盖内置的那份
+ *
+ * 内置那份在 APK 里是压缩存储的，必须先解到一个 root 能读的路径才能 cp；
+ * 推送完成后立刻删掉缓存副本，不在私有目录留下 80 MB 的重复文件。
  */
 class FridaServerManager(private val context: Context) {
 
     companion object {
         const val REMOTE_PATH = "/data/local/tmp/frida-server"
         const val DEFAULT_PORT = 27042
+        private const val BUILTIN_ASSET = "frida-server/arm64"
+        private const val BUILTIN_VERSION_ASSET = "frida-server/version.txt"
     }
 
     private val localFile = File(context.filesDir, "frida-server")
@@ -32,11 +38,22 @@ class FridaServerManager(private val context: Context) {
 
     fun isImported(): Boolean = localFile.isFile && localFile.length() > 0
 
+    /** 内置二进制自带的版本号（由构建时写入），没有就是 null。 */
+    fun builtinVersion(): String? = runCatching {
+        context.assets.open(BUILTIN_VERSION_ASSET)
+            .bufferedReader().use { it.readText().trim() }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    fun hasBuiltin(): Boolean = runCatching {
+        context.assets.open(BUILTIN_ASSET).close()
+        true
+    }.getOrDefault(false)
+
     /**
-     * 从 SAF 输入流导入。
+     * 从 SAF 输入流导入，覆盖内置的那份。
      *
      * 除了落盘，还校验前四个字节是不是 ELF 魔数——选错成 zip / apk 时，
-     * 如果不在这里拦，部署阶段只会得到一句 "not executable"，很难定位。
+     * 不在这里拦，部署阶段只会得到一句 "not executable"，很难定位。
      */
     fun importFrom(input: InputStream): JSONObject {
         val tmp = File(context.filesDir, "frida-server.tmp")
@@ -67,10 +84,14 @@ class FridaServerManager(private val context: Context) {
 
     fun status(port: Int = DEFAULT_PORT): JSONObject {
         val imported = isImported()
+        val builtin = hasBuiltin()
         return JSONObject()
             .put("ok", true)
             .put("imported", imported)
             .put("importedSize", if (imported) localFile.length() else 0L)
+            .put("builtin", builtin)
+            .put("builtinVersion", builtinVersion() ?: JSONObject.NULL)
+            .put("source", if (imported) "imported" else if (builtin) "builtin" else "none")
             .put("localPath", localFile.absolutePath)
             .put("remotePath", REMOTE_PATH)
             .put("port", port)
@@ -84,11 +105,11 @@ class FridaServerManager(private val context: Context) {
      * （两个 frida-server 抢同一个端口会让连接随机失败）。
      */
     fun deploy(port: Int = DEFAULT_PORT): JSONObject {
-        if (!isImported()) {
+        if (!isImported() && !hasBuiltin()) {
             return JSONObject()
                 .put("ok", false)
-                .put("code", "NOT_IMPORTED")
-                .put("message", "Import a frida-server binary first.")
+                .put("code", "NO_BINARY")
+                .put("message", "No builtin frida-server and none imported.")
         }
         if (!RootShell.isAvailable()) {
             return JSONObject()
@@ -96,11 +117,14 @@ class FridaServerManager(private val context: Context) {
                 .put("code", "NO_ROOT")
                 .put("message", "su is not available on this device.")
         }
+        val source = stageBinary()
+        // 82 MB 走 su cp，给足时间；超时会 destroyForcibly，不会挂死。
         val push = RootShell.exec(
-            "cp ${RootShell.shellQuote(localFile.absolutePath)} $REMOTE_PATH" +
+            "cp ${RootShell.shellQuote(source.absolutePath)} $REMOTE_PATH" +
                 " && chmod 755 $REMOTE_PATH",
-            20_000L
+            120_000L
         )
+        if (source != localFile) source.delete()
         if (!push.ok) {
             return JSONObject()
                 .put("ok", false)
@@ -117,7 +141,7 @@ class FridaServerManager(private val context: Context) {
                 "nohup $REMOTE_PATH -l 127.0.0.1:$port >/dev/null 2>&1 </dev/null &",
             10_000L
         )
-        val reachable = waitForPort(port, 12, 500L)
+        val reachable = waitForPort(port, 16, 500L)
         return status(port)
             .put("launched", true)
             .put("launchStderr", launch.stderr.trim())
@@ -130,6 +154,20 @@ class FridaServerManager(private val context: Context) {
             .put("ok", true)
             .put("stopped", killed.ok || killed.exitCode == 1)
             .put("stderr", killed.stderr.trim())
+    }
+
+    /**
+     * 选出这次要推送的那份二进制。
+     * 优先级：用户导入 > 内置。内置的在 assets 里是压缩的，先解到 cache 再 cp；
+     * 用完由调用方删除，不在私有目录留副本。
+     */
+    private fun stageBinary(): File {
+        if (isImported()) return localFile
+        val staged = File(context.cacheDir, "frida-server.staged")
+        context.assets.open(BUILTIN_ASSET).use { input ->
+            staged.outputStream().use { out -> input.copyTo(out) }
+        }
+        return staged
     }
 
     private fun isRunning(): Boolean {
