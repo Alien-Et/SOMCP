@@ -208,7 +208,10 @@ jobs:
           # touches app/src/main after staging passes verify_manifest.py, so a
           # failure here leaves the committed runners/manifest intact and can
           # never block or regress the release.
-          BLUTTER_MAX_RUNNERS: "1" bash tools/blutter-matrix/build-blutter-runners.sh
+          # 注意：这里是 shell 赋值，不能写成 `BLUTTER_MAX_RUNNERS: "1" 命令`
+          # —— 那是 YAML/JSON 的写法，进了 shell 会被当成一个叫
+          # `BLUTTER_MAX_RUNNERS:` 的命令名，报 "command not found"（exit 127）。
+          BLUTTER_MAX_RUNNERS=1 bash tools/blutter-matrix/build-blutter-runners.sh
 
       # Same as build.yml: the 82 MB frida-server binary is gitignored, so a
       # clean checkout has an empty assets/frida-server/. Without this step the
