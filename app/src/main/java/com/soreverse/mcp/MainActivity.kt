@@ -21,6 +21,7 @@ package com.soreverse.mcp
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -263,10 +264,22 @@ private fun SoReverseApp() {
         else -> false
     }
     // 【魔改】已移除版本更新检查
-    val inInternalDetail = tab == MainTab.Settings && settingsDest != SettingsDest.Root
+    // 从 Context 往上找宿主 Activity。Compose 里 LocalContext 有时被 ContextThemeWrapper
+    // 包了一层，直接 `as ComponentActivity` 会抛 ClassCastException；逐层解包更稳。
+    val hostActivity = remember(context) {
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<ComponentActivity>()
+            .firstOrNull()
+    }
+    // 层级：服务首页 ⇄ 设置（含其下所有子页）。
+    // 只要不在服务首页，返回键就由我们接管，统一回到服务首页；
+    // 真正停在首页时才交还系统去退出。
+    val inSettingsDetail = settingsDest != SettingsDest.Root
+    val canGoBack = tab != MainTab.Service || inSettingsDetail
 
-    fun closeInternalDetail() {
-        if (inInternalDetail) settingsDest = SettingsDest.Root
+    fun goBackOneLevel() {
+        tab = MainTab.Service
+        settingsDest = SettingsDest.Root
     }
 
     // 【修复】返回键：只用一个 OnBackPressedCallback，不再把「预测返回」和
@@ -276,19 +289,21 @@ private fun SoReverseApp() {
     // enabled=false，指望 Compose 的 PredictiveBackHandler 兜住 —— 一旦那个
     // 处理器没生效（手势导航没走预测流程、或三个物理键/导航键触发的是普通
     // onBackPressed），就既没有回调接管、又没有预测回调，系统直接走默认的
-    // finish()，表现为「在设置子页面按返回，整个 App 退出」。
+    // finish()，表现为「在设置页按返回，整个 App 退出」。
     //
-    // 现在改成一个 callback 全包：enabled 只取决于「是不是在子页面」，
-    // 预测手势的进度回调（API 34+ 才触发）只是顺带画个跟手动效，
-    // 无论哪种返回方式，最终都落到同一个 closeInternalDetail()。
+    // 第一版只把「设置子页」算进可返回状态，停在设置**根页**时回调仍是关的，
+    // 一按返回照样退桌面。现在把「整个设置页」都算进去：设置里任何位置按
+    // 返回都回服务首页，并把 dest 复位到 Root，下次进设置是干净的首页。
+    // 另外这样也修掉一条交叉路径 —— 从服务首页直接跳「保活」子页时，返回
+    // 会直接回服务首页，而不是先落到设置首页再退一次。
     DisposableEffect(tab, settingsDest, predictiveBack) {
-        val callback = object : OnBackPressedCallback(inInternalDetail) {
+        val callback = object : OnBackPressedCallback(canGoBack) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
-                if (inInternalDetail && predictiveBack) backProgress = backEvent.progress
+                if (inSettingsDetail && predictiveBack) backProgress = backEvent.progress
             }
 
             override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-                if (inInternalDetail && predictiveBack) backProgress = backEvent.progress
+                if (inSettingsDetail && predictiveBack) backProgress = backEvent.progress
             }
 
             override fun handleOnBackCancelled() {
@@ -297,11 +312,16 @@ private fun SoReverseApp() {
 
             override fun handleOnBackPressed() {
                 backProgress = 0f
-                closeInternalDetail()
+                goBackOneLevel()
             }
         }
-        (context as ComponentActivity).onBackPressedDispatcher.addCallback(callback)
-        onDispose { callback.remove() }
+        val activity = hostActivity
+        if (activity != null) {
+            activity.onBackPressedDispatcher.addCallback(callback)
+            onDispose { callback.remove() }
+        } else {
+            onDispose { }
+        }
     }
 
     androidx.compose.runtime.CompositionLocalProvider(
