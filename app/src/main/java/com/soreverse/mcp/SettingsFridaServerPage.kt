@@ -87,11 +87,12 @@ internal fun SettingsFridaServerPage(t: UiText) {
                 )
                 Text(
                     if (t.zh) {
-                        "Frida 通道连接本机 127.0.0.1:27042，需要设备上已有 frida-server 在运行。" +
-                            "这一页负责把你选定的二进制推送到 /data/local/tmp 并启动，不内置任何 frida-server。"
+                        "Frida 通道连接本机 127.0.0.1:27042。APK 里已内置了官方 frida-server，" +
+                            "点「部署并启动」即可推到 /data/local/tmp 并运行；自己导入的二进制会覆盖内置那份。"
                     } else {
-                        "The Frida bridge connects to 127.0.0.1:27042 and expects frida-server to be running. " +
-                            "This page pushes a binary you pick into /data/local/tmp and starts it; nothing is bundled."
+                        "The Frida bridge connects to 127.0.0.1:27042. An official frida-server is bundled " +
+                            "inside the APK: \"Deploy and start\" pushes it to /data/local/tmp and runs it. " +
+                            "A binary you import takes priority over the bundled one."
                     },
                     modifier = Modifier.padding(top = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -160,14 +161,17 @@ internal fun SettingsFridaServerPage(t: UiText) {
                                 result.optBoolean("reachable") ->
                                     if (t.zh) "已启动，27042 可达" else "Started; 27042 is reachable"
 
-                                else ->
-                                    if (t.zh) {
-                                        "进程起了但端口不通：多半是 frida-server 与设备 ABI 不匹配，" +
-                                            "或 su 会话退出时进程被回收"
+                                else -> {
+                                    // 失败时把 frida-server 自己吐的错误带出来，
+                                    // 否则只有"端口不通"这句废话，用户无从下手。
+                                    val log = result.optString("remoteLog").trim()
+                                    val head = if (t.zh) {
+                                        "进程起了但端口不通。"
                                     } else {
-                                        "Process started but the port is closed: likely an ABI mismatch " +
-                                            "or the process was reaped with the su session"
+                                        "Process started but the port is closed. "
                                     }
+                                    if (log.isBlank()) head else head + "\n\n" + log
+                                }
                             }
                             refresh()
                         }

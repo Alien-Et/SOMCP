@@ -3,6 +3,7 @@ package com.soreverse.mcp.engine
 import android.content.Context
 import com.soreverse.mcp.core.ShellAssets
 import com.soreverse.mcp.core.optNonBlankText
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -265,16 +266,45 @@ internal class BlutterRunnerRegistry(private val context: Context) {
      * 两者都参与 `BlutterRunnerMatcher` 打分；`runnerId` 撞车时**内置优先**
      * （内置经过构建流水线校验，可信度更高）。本地 runner 只在需要某个内置
      * 未覆盖的 Dart 版本时才会被选中。
+     *
+     * 【修复】原来是 `by lazy`，进程内只算一次 —— 用户在设置页下载/删除了一个
+     * 引擎后这个列表不会变，分析时永远选不到刚下的那个。
+     *
+     * 现在缓存键绑定到引擎目录的 mtime + 文件数：目录一有增删（包括同名文件
+     * 被 rename 覆盖）键就变，自动重扫。用目录状态而不是显式通知，是因为
+     * `BlutterCoordinator` 和设置页各持有一个实例，彼此看不到对方的 invalidate。
      */
-    val runners: List<BlutterRunnerDescriptor> by lazy {
+    private var cacheKey: String? = null
+    private var cachedRunners: List<BlutterRunnerDescriptor>? = null
+
+    val runners: List<BlutterRunnerDescriptor>
+        get() {
+            val dir = File(context.filesDir, BlutterEngineStore.DIR_NAME)
+            val key = if (dir.isDirectory) {
+                "${dir.lastModified()}:${dir.list()?.size ?: 0}"
+            } else {
+                "absent"
+            }
+            val cached = cachedRunners
+            if (cached != null && cacheKey == key) return cached
+            val built = buildRunners()
+            cachedRunners = built
+            cacheKey = key
+            return built
+        }
+
+    /** 目录内容已变化但 mtime 恰好没变时（极少见）可强制重扫。 */
+    fun invalidate() {
+        cacheKey = null
+        cachedRunners = null
+    }
+
+    private fun buildRunners(): List<BlutterRunnerDescriptor> {
         val declared = BlutterRunnerManifest.runners(manifest, "embedded")
         val embedded = declared + builtinFallback(declared)
         val local = runCatching { BlutterEngineStore(context).localRunners() }.getOrDefault(emptyList())
-        if (local.isEmpty()) {
-            embedded
-        } else {
-            embedded + local.filter { candidate -> embedded.none { it.runnerId == candidate.runnerId } }
-        }
+        if (local.isEmpty()) return embedded
+        return embedded + local.filter { candidate -> embedded.none { it.runnerId == candidate.runnerId } }
     }
 
     /**

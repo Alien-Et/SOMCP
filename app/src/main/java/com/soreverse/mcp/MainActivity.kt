@@ -25,9 +25,9 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -68,7 +68,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,8 +84,6 @@ import androidx.compose.ui.unit.dp
 import com.soreverse.mcp.core.AppLog
 import com.soreverse.mcp.core.SettingsStore
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collect
 
 typealias AndroidSettings = android.provider.Settings
 
@@ -272,27 +269,34 @@ private fun SoReverseApp() {
         if (inInternalDetail) settingsDest = SettingsDest.Root
     }
 
-    if (Build.VERSION.SDK_INT >= 34) {
-        PredictiveBackHandler(enabled = inInternalDetail && predictiveBack) { progress ->
-            try {
-                progress.collect { event -> backProgress = event.progress }
-                closeInternalDetail()
-                backProgress = 0f
-            } catch (_: CancellationException) {
+    // 【修复】返回键：只用一个 OnBackPressedCallback，不再把「预测返回」和
+    // 「普通返回」拆成两个互斥的处理器。
+    //
+    // 原来的写法是 SDK>=34 且开着预测返回时，把 OnBackPressedCallback 置为
+    // enabled=false，指望 Compose 的 PredictiveBackHandler 兜住 —— 一旦那个
+    // 处理器没生效（手势导航没走预测流程、或三个物理键/导航键触发的是普通
+    // onBackPressed），就既没有回调接管、又没有预测回调，系统直接走默认的
+    // finish()，表现为「在设置子页面按返回，整个 App 退出」。
+    //
+    // 现在改成一个 callback 全包：enabled 只取决于「是不是在子页面」，
+    // 预测手势的进度回调（API 34+ 才触发）只是顺带画个跟手动效，
+    // 无论哪种返回方式，最终都落到同一个 closeInternalDetail()。
+    DisposableEffect(tab, settingsDest, predictiveBack) {
+        val callback = object : OnBackPressedCallback(inInternalDetail) {
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                if (inInternalDetail && predictiveBack) backProgress = backEvent.progress
+            }
+
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                if (inInternalDetail && predictiveBack) backProgress = backEvent.progress
+            }
+
+            override fun handleOnBackCancelled() {
                 backProgress = 0f
             }
-        }
-    }
 
-    LaunchedEffect(tab, settingsDest, predictiveBack) {
-        if (!inInternalDetail || !predictiveBack) backProgress = 0f
-    }
-
-    DisposableEffect(predictiveBack, tab, settingsDest) {
-        val callback = object : OnBackPressedCallback(
-            inInternalDetail && (!predictiveBack || Build.VERSION.SDK_INT < 34)
-        ) {
             override fun handleOnBackPressed() {
+                backProgress = 0f
                 closeInternalDetail()
             }
         }

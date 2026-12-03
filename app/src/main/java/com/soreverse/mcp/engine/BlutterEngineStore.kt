@@ -194,9 +194,42 @@ internal class BlutterEngineStore(private val context: Context) {
                 snapshotAliases = emptyList(),
                 engineRevisions = emptyList(),
                 flutterVersions = emptyList(),
-                snapshotHashes = emptySet()
+                // 【关键】只按文件名扫描时快照哈希是空的，匹配器就只能做
+                // 「dartVersion 精确相等」这一档（1 分）。可 Dart 3.10.0~3.10.9
+                // 用的其实是同一个快照格式（1ce86630…），下载了 3.10.7 却跑不了
+                // 3.10.5 的包，这就违背了"一个版本覆盖一个系列"的初衷。
+                // 内置 runners.json 的 coverage 表记录了 dartVersion → snapshotHash，
+                // 拿它补齐，本地 runner 才能像内置的一样按快照命中。
+                snapshotHashes = coverageHashes()[version].orEmpty()
             )
         }
+
+    /**
+     * `dartVersion -> 快照哈希集合`，取自内置 `runners.json` 的 coverage 表。
+     *
+     * 只读一次：这份 164 KB 的 JSON 每次列表都解析一遍没有必要。
+     */
+    private val coverageCache: Map<String, Set<String>> by lazy {
+        runCatching {
+            val raw = context.assets.open(COVERAGE_ASSET).bufferedReader().use { it.readText() }
+            val coverage = JSONObject(raw).optJSONArray("coverage") ?: return@lazy emptyMap()
+            val map = HashMap<String, MutableSet<String>>()
+            for (index in 0 until coverage.length()) {
+                val item = coverage.optJSONObject(index) ?: continue
+                // coverage 里的 dartVersion 可能带构建后缀，如
+                // "3.10.0 (build 3.10.0-290.4.beta)"，只取版本主体。
+                val version = item.optString("dartVersion").substringBefore(' ').trim()
+                val snapshot = item.optString("snapshotHash").trim()
+                if (version.isEmpty() || snapshot.isEmpty()) continue
+                map.getOrPut(version) { mutableSetOf() }.add(snapshot)
+            }
+            map
+        }.onFailure {
+            AppLog.w("BlutterEngineStore: cannot read coverage table: ${it.message}")
+        }.getOrElse { emptyMap() }
+    }
+
+    private fun coverageHashes(): Map<String, Set<String>> = coverageCache
 
     private fun sha256Of(file: File): String {
         val cached = shaCache[file.absolutePath]
@@ -219,6 +252,9 @@ internal class BlutterEngineStore(private val context: Context) {
     companion object {
         const val DIR_NAME = "blutter-engines"
         const val EXPLICIT_MANIFEST = "runners.local.json"
+
+        /** 内置清单（含 coverage 表），只用来补 dartVersion → 快照哈希。 */
+        private const val COVERAGE_ASSET = "blutter/runners.json"
 
         /** 与内置 runner 的 `source` 字段区分。 */
         const val SOURCE_LOCAL = "local"

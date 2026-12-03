@@ -27,6 +27,7 @@ class FridaServerManager(private val context: Context) {
 
     companion object {
         const val REMOTE_PATH = "/data/local/tmp/frida-server"
+        const val LOG_PATH = "/data/local/tmp/frida-server.log"
         const val DEFAULT_PORT = 27042
         private const val BUILTIN_ASSET = "frida-server/arm64"
         private const val BUILTIN_VERSION_ASSET = "frida-server/version.txt"
@@ -117,7 +118,14 @@ class FridaServerManager(private val context: Context) {
                 .put("code", "NO_ROOT")
                 .put("message", "su is not available on this device.")
         }
-        val source = stageBinary()
+        val source = try {
+            stageBinary()
+        } catch (error: Exception) {
+            return JSONObject()
+                .put("ok", false)
+                .put("code", "STAGE_FAILED")
+                .put("message", error.message ?: "cannot unpack the bundled frida-server")
+        }
         // 82 MB 走 su cp，给足时间；超时会 destroyForcibly，不会挂死。
         val push = RootShell.exec(
             "cp ${RootShell.shellQuote(source.absolutePath)} $REMOTE_PATH" +
@@ -136,16 +144,26 @@ class FridaServerManager(private val context: Context) {
         }
         // setsid/nohup 是为了让进程活过 su 会话；两者都没有时退回最朴素的 &。
         // 启动命令本身是后台化的，exitCode 不可信，成败交给端口探活判定。
+        //
+        // 【修复】输出改成重定向到 LOG_PATH，而不是 /dev/null：
+        // 之前全丢进黑洞，启动失败时能拿到的只有"端口不通"这一句话，
+        // 分不清是 ABI 不对、缺库、还是被 SELinux 拦下。
         val launch = RootShell.exec(
-            "setsid $REMOTE_PATH -l 127.0.0.1:$port >/dev/null 2>&1 </dev/null || " +
-                "nohup $REMOTE_PATH -l 127.0.0.1:$port >/dev/null 2>&1 </dev/null &",
+            "setsid $REMOTE_PATH -l 127.0.0.1:$port >$LOG_PATH 2>&1 </dev/null || " +
+                "nohup $REMOTE_PATH -l 127.0.0.1:$port >>$LOG_PATH 2>&1 </dev/null &",
             10_000L
         )
         val reachable = waitForPort(port, 16, 500L)
-        return status(port)
+        val result = status(port)
             .put("launched", true)
             .put("launchStderr", launch.stderr.trim())
             .put("reachable", reachable)
+        if (!reachable) {
+            // 探活失败时把 frida-server 自己的输出带回去，让"端口不通"有下文。
+            val log = RootShell.exec("cat $LOG_PATH 2>/dev/null", 5_000L).stdout.trim()
+            result.put("remoteLog", log.take(1200))
+        }
+        return result
     }
 
     fun stop(): JSONObject {
@@ -170,9 +188,24 @@ class FridaServerManager(private val context: Context) {
         return staged
     }
 
+    /**
+     * 【修复】"进程在跑"曾经恒为真。
+     *
+     * 原实现是 `pidof frida-server || pgrep -f /data/local/tmp/frida-server`。
+     * `pgrep -f` 匹配的是完整命令行，而这条命令本身是
+     * `su -c "pidof frida-server || pgrep -f /data/local/tmp/frida-server"` ——
+     * 那个 sh 的 cmdline 里就含这个路径，于是 pgrep 永远命中自己，
+     * 界面永远显示"进程在跑"，而真正没起来的事实被掩盖成"端口不通"。
+     *
+     * 现在：先 `pidof`（按进程名精确匹配，不会自匹配）；兜底用 `[f]rida-server`
+     * 这种写法 —— 正则里的方括号让命令自己的命令行里不出现完整的
+     * "frida-server" 连续串，pgrep 就不会匹配到执行它的那个 shell。
+     */
     private fun isRunning(): Boolean {
-        val probe = RootShell.exec("pidof frida-server || pgrep -f $REMOTE_PATH", 5_000L)
-        return probe.stdout.trim().isNotEmpty()
+        val byName = RootShell.exec("pidof frida-server", 5_000L)
+        if (byName.stdout.trim().isNotEmpty()) return true
+        val byPath = RootShell.exec("pgrep -f '[f]rida-server'", 5_000L)
+        return byPath.stdout.trim().isNotEmpty()
     }
 
     private fun isReachable(port: Int): Boolean = runCatching {

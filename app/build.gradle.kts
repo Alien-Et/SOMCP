@@ -347,6 +347,10 @@ dependencies {
     implementation("commons-codec:commons-codec:1.21.0")
     implementation("org.apache.commons:commons-collections4:4.5.0")
     implementation("commons-io:commons-io:2.21.0")
+    // 按需下载的 Blutter 引擎是 .7z 包（同一个包里只有一个 dartvm_<ver>.so）。
+    // SevenZFile 负责拆包，xz 提供 LZMA2 解码 —— fler 用的也是这套组合。
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
     // 1.2.84 is the upstream fix release for CVE-2026-16723 (CWE-502, the
     // autoType deserialization gadget chain reported against 1.2.83). unidbg's
     // patched jars name fastjson types in their signatures and call
