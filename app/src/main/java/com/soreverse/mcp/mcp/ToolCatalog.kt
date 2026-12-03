@@ -161,7 +161,8 @@ object ToolCatalog {
                     "workspaceId" str "Workspace ID (from so_open)"
                     "editSessionId" str "Edit session ID (omit to export the pristine workspace copy)"
                     "maxBytes" int "Safety cap on returned bytes (default 33554432 = 32 MiB)"
-                    "toFile" bool "Write bytes under the app's export/ directory instead of returning base64; fetch it over GET /export/<fileName>. Ignores maxBytes."
+                    "toFile" bool
+                        "Write bytes under the app's export/ directory instead of returning base64; fetch it over GET /export/<fileName>. Ignores maxBytes."
                     "fileName" str "File name used with toFile (plain name only, default workspace-<id>-<ts>.so)"
                 }
             )

@@ -2,11 +2,11 @@
 package com.soreverse.mcp.core
 
 import android.content.Context
-import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import org.json.JSONObject
 
 /**
  * frida-server 的导入 / 部署 / 探活。
@@ -92,7 +92,16 @@ class FridaServerManager(private val context: Context) {
             .put("importedSize", if (imported) localFile.length() else 0L)
             .put("builtin", builtin)
             .put("builtinVersion", builtinVersion() ?: JSONObject.NULL)
-            .put("source", if (imported) "imported" else if (builtin) "builtin" else "none")
+            .put(
+                "source",
+                if (imported) {
+                    "imported"
+                } else if (builtin) {
+                    "builtin"
+                } else {
+                    "none"
+                }
+            )
             .put("localPath", localFile.absolutePath)
             .put("remotePath", REMOTE_PATH)
             .put("port", port)

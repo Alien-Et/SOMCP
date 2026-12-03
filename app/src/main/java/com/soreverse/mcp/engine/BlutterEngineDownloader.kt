@@ -146,52 +146,51 @@ internal class BlutterEngineDownloader(private val context: Context) {
      * @param entry catalog 里 engines[] 的单个元素
      * @param onProgress (已下载字节, 总字节)，在 IO 线程回调
      */
-    suspend fun install(entry: JSONObject, onProgress: (Long, Long) -> Unit): JSONObject =
-        withContext(Dispatchers.IO) {
-            val dartVersion = entry.optString("dartVersion")
-            val url = entry.optString("url")
-            val declaredSha = entry.optString("sha256").lowercase()
-            val declaredSize = entry.optLong("sizeBytes", 0L)
-            if (dartVersion.isBlank() || url.isBlank()) {
-                return@withContext JSONObject().put("ok", false)
-                    .put("code", "BAD_ENTRY")
-                    .put("message", "catalog entry is missing dartVersion or url")
-            }
-            store.root.mkdirs()
-            val archive = File(context.cacheDir, "dartvm-$dartVersion.7z")
-            val partial = File(archive.absolutePath + ".part")
-            try {
-                val downloaded = download(url, partial, declaredSize, onProgress)
-                if (declaredSha.matches(Regex("[a-f0-9]{64}"))) {
-                    val actual = sha256Of(partial)
-                    if (actual != declaredSha) {
-                        return@withContext JSONObject().put("ok", false)
-                            .put("code", "CHECKSUM_MISMATCH")
-                            .put("message", "sha256 mismatch: expected ${declaredSha.take(16)}… got ${actual.take(16)}…")
-                    }
-                }
-                if (!partial.renameTo(archive)) {
-                    return@withContext JSONObject().put("ok", false)
-                        .put("code", "DISK")
-                        .put("message", "cannot move the downloaded archive into cache")
-                }
-                val extracted = extract(archive, dartVersion)
-                JSONObject()
-                    .put("ok", true)
-                    .put("dartVersion", dartVersion)
-                    .put("archiveBytes", downloaded)
-                    .put("path", extracted.absolutePath)
-                    .put("soBytes", extracted.length())
-            } catch (error: Exception) {
-                AppLog.w("engine install failed for $dartVersion: ${error.message}")
-                JSONObject().put("ok", false)
-                    .put("code", "INSTALL_FAILED")
-                    .put("message", error.message ?: "unknown error")
-            } finally {
-                partial.delete()
-                archive.delete()
-            }
+    suspend fun install(entry: JSONObject, onProgress: (Long, Long) -> Unit): JSONObject = withContext(Dispatchers.IO) {
+        val dartVersion = entry.optString("dartVersion")
+        val url = entry.optString("url")
+        val declaredSha = entry.optString("sha256").lowercase()
+        val declaredSize = entry.optLong("sizeBytes", 0L)
+        if (dartVersion.isBlank() || url.isBlank()) {
+            return@withContext JSONObject().put("ok", false)
+                .put("code", "BAD_ENTRY")
+                .put("message", "catalog entry is missing dartVersion or url")
         }
+        store.root.mkdirs()
+        val archive = File(context.cacheDir, "dartvm-$dartVersion.7z")
+        val partial = File(archive.absolutePath + ".part")
+        try {
+            val downloaded = download(url, partial, declaredSize, onProgress)
+            if (declaredSha.matches(Regex("[a-f0-9]{64}"))) {
+                val actual = sha256Of(partial)
+                if (actual != declaredSha) {
+                    return@withContext JSONObject().put("ok", false)
+                        .put("code", "CHECKSUM_MISMATCH")
+                        .put("message", "sha256 mismatch: expected ${declaredSha.take(16)}… got ${actual.take(16)}…")
+                }
+            }
+            if (!partial.renameTo(archive)) {
+                return@withContext JSONObject().put("ok", false)
+                    .put("code", "DISK")
+                    .put("message", "cannot move the downloaded archive into cache")
+            }
+            val extracted = extract(archive, dartVersion)
+            JSONObject()
+                .put("ok", true)
+                .put("dartVersion", dartVersion)
+                .put("archiveBytes", downloaded)
+                .put("path", extracted.absolutePath)
+                .put("soBytes", extracted.length())
+        } catch (error: Exception) {
+            AppLog.w("engine install failed for $dartVersion: ${error.message}")
+            JSONObject().put("ok", false)
+                .put("code", "INSTALL_FAILED")
+                .put("message", error.message ?: "unknown error")
+        } finally {
+            partial.delete()
+            archive.delete()
+        }
+    }
 
     /** 删掉已下载的某个版本。 */
     fun uninstall(dartVersion: String): Boolean = store.deleteDartVersion(dartVersion)
@@ -206,12 +205,7 @@ internal class BlutterEngineDownloader(private val context: Context) {
         }
     }
 
-    private fun download(
-        url: String,
-        target: File,
-        declaredSize: Long,
-        onProgress: (Long, Long) -> Unit
-    ): Long {
+    private fun download(url: String, target: File, declaredSize: Long, onProgress: (Long, Long) -> Unit): Long {
         val request = Request.Builder().url(url).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")

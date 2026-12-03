@@ -1014,9 +1014,8 @@ class McpHttpServer(private val context: Context, private val port: Int, private
      * 导出目录。与 workspace_export(toFile=true) 的落点保持一致：走 external
      * files 是为了让用户能在文件管理器里直接看到，卸载应用时随之清理。
      */
-    private fun exportRoot(): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "export")
-            .apply { if (!exists()) mkdirs() }
+    private fun exportRoot(): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "export")
+        .apply { if (!exists()) mkdirs() }
 
     /**
      * 把 URL 里的文件名解析成 export/ 下的真实文件。

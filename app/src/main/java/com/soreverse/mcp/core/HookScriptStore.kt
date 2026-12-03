@@ -2,10 +2,10 @@
 package com.soreverse.mcp.core
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 可复用的 Frida hook 脚本库。
@@ -195,7 +195,6 @@ class HookScriptStore(private val context: Context) {
         }
     }
 
-    private fun sha256Of(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    private fun sha256Of(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }
 }

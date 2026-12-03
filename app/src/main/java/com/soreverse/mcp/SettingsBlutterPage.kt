@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -237,8 +235,13 @@ internal fun SettingsBlutterPage(t: UiText) {
                         val engines = data.optJSONArray("engines") ?: JSONArray()
                         val installedCount = data.optInt("installedCount", 0)
                         Text(
-                            (if (t.zh) "来源 fler-dart ${data.optString("packVersion")} · 共 ${engines.length()} 个版本"
-                            else "fler-dart ${data.optString("packVersion")} · ${engines.length()} versions") +
+                            (
+                                if (t.zh) {
+                                    "来源 fler-dart ${data.optString("packVersion")} · 共 ${engines.length()} 个版本"
+                                } else {
+                                    "fler-dart ${data.optString("packVersion")} · ${engines.length()} versions"
+                                }
+                                ) +
                                 (if (t.zh) " · 已装 $installedCount 个" else " · $installedCount installed") +
                                 (if (data.optBoolean("fromCache")) (if (t.zh) "（缓存）" else " (cached)") else ""),
                             modifier = Modifier.padding(top = 8.dp),
@@ -318,12 +321,14 @@ internal fun SettingsBlutterPage(t: UiText) {
             }
         }
 
-        GlassGroup(footer = if (t.zh) {
-            "引擎来自 myfler/fler-dart 的官方发布包，下载后会校验 sha256。版本必须与目标 APK 的 Dart 快照格式一致，错配只会解析失败，不会给出错误结果。"
-        } else {
-            "Engines come from myfler/fler-dart releases and are sha256-verified after download. " +
-                "The version must match the target snapshot format; a mismatch fails the analysis instead of returning wrong data."
-        }) {
+        GlassGroup(
+            footer = if (t.zh) {
+                "引擎来自 myfler/fler-dart 的官方发布包，下载后会校验 sha256。版本必须与目标 APK 的 Dart 快照格式一致，错配只会解析失败，不会给出错误结果。"
+            } else {
+                "Engines come from myfler/fler-dart releases and are sha256-verified after download. " +
+                    "The version must match the target snapshot format; a mismatch fails the analysis instead of returning wrong data."
+            }
+        ) {
             Column(Modifier.padding(14.dp)) {
                 Text(
                     if (t.zh) "兼容性规则" else "Compatibility",
@@ -350,15 +355,7 @@ internal fun SettingsBlutterPage(t: UiText) {
 }
 
 @Composable
-private fun EngineRow(
-    version: String,
-    sizeBytes: Long,
-    installed: Boolean,
-    busy: Boolean,
-    enabled: Boolean,
-    zh: Boolean,
-    onInstall: () -> Unit
-) {
+private fun EngineRow(version: String, sizeBytes: Long, installed: Boolean, busy: Boolean, enabled: Boolean, zh: Boolean, onInstall: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
