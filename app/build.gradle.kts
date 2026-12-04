@@ -43,8 +43,8 @@ android {
         applicationId = "com.soreverse.mcp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "2.0.1"
+        versionCode = 20002
+        versionName = "2.0.2"
 
         externalNativeBuild {
             cmake {
