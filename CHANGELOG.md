@@ -2,6 +2,41 @@
 
 # 更新日志
 
+## 未发布（全工具回归：Frida 探测口径与 native 死锁）
+
+以另一款 Flutter 应用（160 MB APK / 85 个 arm64 SO）为样本把 43 个对外工具全部
+跑了一遍，把「看起来像 bug、实际是环境」和真 bug 分开，修掉 3 处：
+
+- **`frida_status` 报 `available: true`，但随后每个 Frida 工具都失败（中）**。
+  `FridaBridge.available()` 只做到 WebSocket 升级（`101 Switching Protocols`）
+  就返回 true，而这只是传输握手：守护进程能把控制通道接起来、却在会话层不可用
+  （SELinux `Enforcing` 拦住 agent 注入、daemon 卡住……）时，状态灯依然是绿的，
+  调用方拿到的却是 `re.frida.Error.Transport`。现在握手后再做一次真实 D-Bus
+  `Ping` 往返（新方法 `pingHostSession()`），只有收到匹配 `reply_serial` 的
+  `METHOD_RETURN` 才算可用。**注意口径**：`available` 表示「守护进程控制通道可用」，
+  不代表「一定能注入 agent」——`Ping` 走不到注入这一步，SELinux 下仍可能 attach
+  失败，但错误信封会明确写出原因（见下一条）。
+- **Frida 错误丢失守护进程给的原因（中）**。`callForReply()` 与
+  `waitForRpcReply()` 的错误分支原来只抛 `errorName`，于是
+  「目标进程不存在」和「agent 被 SELinux 拦掉」都长成同一个
+  `re.frida.Error.Transport`，无法区分。现在把 D-Bus 错误体解出来追加在末尾，
+  实测输出 `Frida call failed: re.frida.Error.Transport — Agent connection closed
+  unexpectedly`，直奔第 1 节（文档）的 SELinux 判定。
+- **一次反编译崩溃后，所有 native 工具永久不可用（严重）**。2.0.0 引入的
+  `siglongjmp` 崩溃守卫能保住进程，但 `siglongjmp` **不执行 C++ 析构**：
+  `applyGhidraConfig()` 用 `std::lock_guard` 把整个函数（含必然可能崩的
+  `rz_lib_open` / `rz_core_loadlibs`）包在锁内，一旦在锁内崩溃，
+  `ghidraConfigMutex` 就永久留在加锁状态。之后每次反编译都阻塞在这把锁上、
+  同时已经持有 heavy 分析许可，整个服务表现为 `SERVER_BUSY` 直到 `force-stop`
+  重启——这正是实测里「`edit_asm` 卡住 5 分钟以上」的成因。现在改为**锁内只
+  快照 `pluginDir` / `sleighHome` 到局部变量，出锁之后再调 Rizin**，让崩溃路径
+  不再可能持有这把锁。
+
+`docs/18.错误码与排障.md` 同步新增「排障手册（续）：全工具回归实测结论」，
+把 Frida Transport 先查 SELinux、`SERVER_BUSY` 许可占满、`DECOMPILER_CRASHED`
+属上游 ghidra 缺陷、`FLUTTER_VERSION_NOT_SUPPORTED` 属预期、
+`requestTimeoutMs` 偏紧这几条写成可复现的排查步骤。
+
 ## 2.0.1
 
 三处实测反馈的问题，加上 Blutter 引擎按需下载。

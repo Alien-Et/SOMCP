@@ -160,27 +160,40 @@ namespace {
     std::string ghidraSleighHome;
 
     void applyGhidraConfig(RzCore* core) {
-        std::lock_guard<std::mutex> lock(ghidraConfigMutex);
-        if (!ghidraSleighHome.empty()) {
-            setenv("SLEIGHHOME", ghidraSleighHome.c_str(), 1);
+        // Snapshot the config under the lock, then release it BEFORE touching
+        // Rizin. rz_lib_open / rz_core_loadlibs can fault inside
+        // libcore_ghidra.so, and runGuarded() recovers with siglongjmp — which
+        // does NOT run C++ destructors. Holding a std::mutex across that region
+        // left ghidraConfigMutex locked forever, so every later decompile blocked
+        // on it while holding the MCP heavy-analysis permit: the whole server
+        // then answered SERVER_BUSY until the process was restarted.
+        std::string pluginDir;
+        std::string sleighHome;
+        {
+            std::lock_guard<std::mutex> lock(ghidraConfigMutex);
+            pluginDir = ghidraPluginDir;
+            sleighHome = ghidraSleighHome;
         }
-        if (!ghidraPluginDir.empty()) {
-            setenv("RZ_LIB_PLUGINS", ghidraPluginDir.c_str(), 1);
+        if (!sleighHome.empty()) {
+            setenv("SLEIGHHOME", sleighHome.c_str(), 1);
+        }
+        if (!pluginDir.empty()) {
+            setenv("RZ_LIB_PLUGINS", pluginDir.c_str(), 1);
             rz_config_set_i(core->config, "cfg.plugins", 1);
-            std::string pluginFile = ghidraPluginDir + "/libcore_ghidra.so";
+            std::string pluginFile = pluginDir + "/libcore_ghidra.so";
             bool openOk = rz_lib_open(core->lib, pluginFile.c_str());
-            bool openDirOk = rz_lib_opendir(core->lib, ghidraPluginDir.c_str(), true);
+            bool openDirOk = rz_lib_opendir(core->lib, pluginDir.c_str(), true);
             int loadOk = rz_core_loadlibs(core, RZ_CORE_LOADLIBS_ALL);
             RZ_NATIVE_LOG("ghidra pluginFile=%s open=%d opendir=%d loadlibs=%d", pluginFile.c_str(), openOk ? 1 : 0, openDirOk ? 1 : 0, loadOk);
         }
-        if (!ghidraSleighHome.empty()) {
-            rz_config_set(core->config, "sleighhome", ghidraSleighHome.c_str());
-            rz_config_set(core->config, "ghidra.sleighhome", ghidraSleighHome.c_str());
+        if (!sleighHome.empty()) {
+            rz_config_set(core->config, "sleighhome", sleighHome.c_str());
+            rz_config_set(core->config, "ghidra.sleighhome", sleighHome.c_str());
             rz_config_set_i(core->config, "ghidra.linelen", 120);
             rz_config_set_i(core->config, "ghidra.indent", 4);
             rz_config_set_i(core->config, "ghidra.cmt.indent", 4);
             rz_config_set_i(core->config, "ghidra.maximplref", 2);
-            RZ_NATIVE_LOG("ghidra sleighhome=%s", ghidraSleighHome.c_str());
+            RZ_NATIVE_LOG("ghidra sleighhome=%s", sleighHome.c_str());
         }
     }
 

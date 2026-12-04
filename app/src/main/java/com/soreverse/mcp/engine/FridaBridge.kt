@@ -574,16 +574,54 @@ internal class FridaBridge(private val context: Context) {
         }
     }
 
-    /** True when a configured frida daemon accepts a WebSocket control channel. */
+    /**
+     * True when a configured frida daemon is usable.
+     *
+     * This used to stop at the WebSocket upgrade, which is only the transport
+     * handshake: a daemon that accepts `101 Switching Protocols` but cannot
+     * serve the D-Bus session (enforcing SELinux blocks the agent injection,
+     * the daemon is wedged, …) still reported `available: true` and every real
+     * call then failed with `re.frida.Error.Transport`. Probe with a real D-Bus
+     * round-trip (`Ping`, which has no reply payload) so status matches what the
+     * actual tools can do.
+     */
     fun available(target: FridaTarget = FridaTarget()): Boolean = runCatching {
         val connection = connect(target)
         try {
             FridaTransport.negotiate(connection)
-            true
+            pingHostSession(connection)
         } finally {
             runCatching { connection.close() }
         }
     }.getOrDefault(false)
+
+    /**
+     * One D-Bus METHOD_CALL/METHOD_RETURN round-trip against the host session.
+     * Returns true only when the daemon answers with a matching reply serial.
+     * Any error reply or timeout means the session layer is unusable.
+     */
+    private fun pingHostSession(connection: FridaConnection): Boolean {
+        val serial = 1
+        val body = Gvariant.W().apply { u32(0) }.b.toByteArray()
+        FridaTransport.writeMessage(
+            connection,
+            FridaTransport.callMessage(
+                serial,
+                "/re/frida/HostSession",
+                "re.frida.HostSession${INTERFACE_VERSION}",
+                "Ping",
+                "u",
+                body
+            )
+        )
+        val deadline = System.currentTimeMillis() + connection.target.readTimeoutMillis
+        while (System.currentTimeMillis() < deadline) {
+            val msg = FridaTransport.readMessage(connection) ?: return false
+            if (msg.mtype == 3) return false
+            if (msg.fields[5]?.toIntOrNull() == serial) return true
+        }
+        return false
+    }
 
     fun connectionStatus(target: FridaTarget = FridaTarget()): JSONObject = JSONObject().apply {
         put("available", available(target))
@@ -890,7 +928,13 @@ internal class FridaBridge(private val context: Context) {
                         }
                     }
                 }
-                3 -> throw IOException("Frida error: ${msg.errorName ?: "unknown"}")
+                3 -> {
+                    val detail = bodyString(msg).trim()
+                    throw IOException(
+                        "Frida error: ${msg.errorName ?: "unknown"}" +
+                            if (detail.isEmpty()) "" else " — $detail"
+                    )
+                }
                 2 -> { /* unrelated return; ignore */ }
             }
         }
@@ -963,7 +1007,17 @@ internal class FridaBridge(private val context: Context) {
             }
             val replySerial = msg.fields[5]?.toIntOrNull()
             if (replySerial == serial) {
-                if (msg.hasError) throw IOException("Frida call failed: ${msg.errorName}")
+                if (msg.hasError) {
+                    // Surface the daemon's own description: "Agent connection
+                    // closed unexpectedly" vs "Unable to find process with pid N"
+                    // are completely different problems and the error *name*
+                    // alone cannot tell them apart.
+                    val detail = bodyString(msg).trim()
+                    throw IOException(
+                        "Frida call failed: ${msg.errorName}" +
+                            if (detail.isEmpty()) "" else " — $detail"
+                    )
+                }
                 return msg
             }
             // Ignore other strays.

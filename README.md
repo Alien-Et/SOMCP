@@ -780,6 +780,23 @@ bash build-native-android.sh
   真实样本 31 项功能断言 **31/31 通过**；`edit_hex` → `session_history check` →
   `patch_apply_verify`（`verdict: pass`，`changedBytes: 4`）→ `build_so`（sha256 与
   `newTargetVersion` 一致）编辑闭环实测通过。
+- **`frida_status` 报 `available: true` 但 Frida 工具全部失败**：探测只做到 WebSocket
+  升级（`101 Switching Protocols`），而守护进程能接控制通道、会话层却不可用（SELinux
+  `Enforcing` 拦住 agent 注入、daemon 卡死）时状态灯依旧是绿的。现在握手后再做一次真实
+  D-Bus `Ping` 往返（`pingHostSession()`），只认匹配 `reply_serial` 的 `METHOD_RETURN`。
+  口径同步写进文档：`available` = **控制通道可用**，不等于 **agent 一定能注入**。
+- **Frida 错误只剩一个 `re.frida.Error.Transport`，丢掉守护进程给的原因**：
+  `callForReply()` / `waitForRpcReply()` 的错误分支现在把 D-Bus 错误体追加在末尾，
+  实测输出 `… — Agent connection closed unexpectedly`，可与「目标进程不存在」区分。
+- **一次反编译崩溃后所有 native 工具永久阻塞（`SERVER_BUSY` 直到重启）**：2.0.0 的
+  `siglongjmp` 崩溃守卫**不执行 C++ 析构**，而 `applyGhidraConfig()` 用 `lock_guard`
+  把可能崩的 `rz_lib_open` / `rz_core_loadlibs` 包在 `ghidraConfigMutex` 内 —— 一崩就
+  永久持锁，后续反编译全部堵在锁上并占着 heavy 分析许可。现在锁内只快照
+  `pluginDir` / `sleighHome`，出锁之后再调 Rizin。
+- **回归**：43 个对外工具全量实跑 `✅ 39 通过 / ❌ 0 传输异常`（其余 4 项为预期业务
+  错误：缺失 Dart runner、SELinux 下 attach 失败等）；同时把「像 bug 的环境问题」
+  与真 bug 的分界写进 `docs/18`（Frida `Transport` 先查 SELinux、`DECOMPILER_CRASHED`
+  属上游 ghidra 空指针、`requestTimeoutMs` 对大库偏紧）。
 ---
 
 
